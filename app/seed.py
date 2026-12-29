@@ -1,4 +1,4 @@
-"""One host and one guest so a fresh database can be signed into."""
+"""One host and one client so a fresh database can be signed into."""
 
 from __future__ import annotations
 

@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from app.db import init_db
 from app.main import app
+from app.schedule import format_when
 from app.seed import GUEST_EMAIL, GUEST_PASSWORD, HOST_EMAIL, HOST_PASSWORD
 
 
@@ -29,8 +30,8 @@ def _slot_starts(html: str) -> list[str]:
 
 def _login_guest(client: TestClient) -> None:
     response = client.post(
-        "/guest/login",
-        data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/guest/bookings"},
+        "/client/login",
+        data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/client/bookings"},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -98,7 +99,7 @@ def test_host_cancel_makes_the_slot_available_again(tmp_path, monkeypatch) -> No
         assert "Cancelled by host. Reason: Schedule conflict" in dashboard.text
 
         _login_guest(client)
-        guest_list = client.get("/guest/bookings")
+        guest_list = client.get("/client/bookings")
         assert "Cancelled by host. Reason: Schedule conflict" in guest_list.text
         open_again = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
         assert start in _slot_starts(open_again.text)
@@ -115,53 +116,137 @@ def test_guest_can_cancel_their_own_meeting(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
         _login_guest(client)
         day, start = _book(client)
-        listing = client.get("/guest/bookings")
+        listing = client.get("/client/bookings")
         assert "Sam Patel" in listing.text
         assert 'href="/book/alex">Book a meeting</a>' in listing.text
-        assert 'href="/guest/bookings">Your bookings</a>' not in listing.text
+        assert 'href="/client/bookings">Your bookings</a>' not in listing.text
         assert "Add to Google Calendar" in listing.text
-        assert "accounts.google.com/ServiceLogin" in listing.text
-        assert "calendar.google.com%2Fcalendar%2Frender" in listing.text
-        booking_id = re.search(r"/guest/bookings/(\d+)/cancel", listing.text)
+        assert "Reschedule" in listing.text
+        booking_id = re.search(r"/client/bookings/(\d+)/cancel", listing.text)
         assert booking_id is not None
+        calendar = client.get(f"/client/bookings/{booking_id.group(1)}/calendar")
+        assert "Client Google Calendar" in calendar.text
+        assert "Host Google Calendar" not in calendar.text
+        assert "accounts.google.com/AddSession" in calendar.text
+        assert "calendar.google.com%2Fcalendar%2Frender" in calendar.text
 
         cancelled = client.post(
-            f"/guest/bookings/{booking_id.group(1)}/cancel",
+            f"/client/bookings/{booking_id.group(1)}/cancel",
             data={"reason": "custom", "custom_reason": "Feeling unwell"},
             follow_redirects=True,
         )
         assert cancelled.status_code == 200
         assert "You have no upcoming bookings." in cancelled.text
-        assert "Cancelled by guest. Reason: Feeling unwell" in cancelled.text
+        assert "Cancelled by client. Reason: Feeling unwell" in cancelled.text
 
         _login_host(client)
         dashboard = client.get("/host/alex")
-        assert "Cancelled by guest. Reason: Feeling unwell" in dashboard.text
+        assert "Cancelled by client. Reason: Feeling unwell" in dashboard.text
         _login_guest(client)
 
         open_again = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
         assert start in _slot_starts(open_again.text)
 
 
+def test_client_can_reschedule_to_another_open_time(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        _login_guest(client)
+        day, start = _book(client)
+        listing = client.get("/client/bookings")
+        booking_id = re.search(r"/client/bookings/(\d+)/reschedule", listing.text)
+        assert booking_id is not None
+        page = client.get(
+            f"/client/bookings/{booking_id.group(1)}/reschedule",
+            params={"date": day, "tz": "America/New_York"},
+        )
+        assert page.status_code == 200
+        assert start in _slot_starts(page.text)
+        new_start = next(slot for slot in _slot_starts(page.text) if slot != start)
+        confirm = client.get(
+            f"/client/bookings/{booking_id.group(1)}/reschedule/details",
+            params={"start": new_start, "tz": "America/New_York"},
+        )
+        assert confirm.status_code == 200
+        assert "Confirm new time" in confirm.text
+        moved = client.post(
+            f"/client/bookings/{booking_id.group(1)}/reschedule",
+            data={"start": new_start, "tz": "America/New_York"},
+            follow_redirects=False,
+        )
+        assert moved.status_code == 303
+        open_page = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+        assert start in _slot_starts(open_page.text)
+        assert new_start not in _slot_starts(open_page.text)
+        updated = client.get("/client/bookings")
+        assert format_when(datetime.fromisoformat(new_start), "America/New_York") in updated.text
+
+
+def test_host_can_reschedule_a_meeting(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        _login_guest(client)
+        day, start = _book(client)
+        _login_host(client)
+        dashboard = client.get("/host/alex")
+        booking_id = re.search(r"/host/alex/bookings/(\d+)/reschedule", dashboard.text)
+        assert booking_id is not None
+        page = client.get(
+            f"/host/alex/bookings/{booking_id.group(1)}/reschedule",
+            params={"date": day, "tz": "America/New_York"},
+        )
+        new_start = next(slot for slot in _slot_starts(page.text) if slot != start)
+        moved = client.post(
+            f"/host/alex/bookings/{booking_id.group(1)}/reschedule",
+            data={"start": new_start, "tz": "America/New_York"},
+            follow_redirects=False,
+        )
+        assert moved.status_code == 303
+        dashboard = client.get("/host/alex")
+        assert format_when(datetime.fromisoformat(new_start), "America/New_York") in dashboard.text
+        _login_guest(client)
+        listing = client.get("/client/bookings")
+        assert format_when(datetime.fromisoformat(new_start), "America/New_York") in listing.text
+
+
+def test_host_and_client_calendar_pages_are_separate(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        _login_guest(client)
+        _book(client)
+        listing = client.get("/client/bookings")
+        booking_id = re.search(r"/client/bookings/(\d+)/calendar", listing.text)
+        assert booking_id is not None
+        client_calendar = client.get(f"/client/bookings/{booking_id.group(1)}/calendar")
+        assert "Client Google Calendar" in client_calendar.text
+        assert "separate from the host calendar" in client_calendar.text
+
+        _login_host(client)
+        host_calendar = client.get(f"/host/alex/bookings/{booking_id.group(1)}/calendar")
+        assert "Host Google Calendar" in host_calendar.text
+        assert "separate from the client calendar" in host_calendar.text
+        blocked = client.get(f"/client/bookings/{booking_id.group(1)}/calendar", follow_redirects=False)
+        assert blocked.status_code == 303
+        assert blocked.headers["location"].startswith("/client/login")
+
+
 def test_signing_in_as_host_ends_the_guest_session(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
         _login_guest(client)
-        guest_page = client.get("/guest/bookings")
+        guest_page = client.get("/client/bookings")
         assert guest_page.status_code == 200
 
         _login_host(client)
         host_page = client.get("/host/alex")
         assert host_page.status_code == 200
         assert "Save hours" in host_page.text
-        assert "Guest sign out" not in host_page.text
+        assert "Client login" in host_page.text
+        assert "Sign out" in host_page.text
 
-        bookings = client.get("/guest/bookings", follow_redirects=False)
+        bookings = client.get("/client/bookings", follow_redirects=False)
         assert bookings.status_code == 303
-        assert bookings.headers["location"].startswith("/guest/login")
+        assert bookings.headers["location"].startswith("/client/login")
 
         book = client.get("/book/alex", follow_redirects=False)
         assert book.status_code == 303
-        assert book.headers["location"].startswith("/guest/login")
+        assert book.headers["location"].startswith("/client/login")
 
 
 def test_signing_in_as_guest_ends_the_host_session(tmp_path, monkeypatch) -> None:
@@ -173,27 +258,28 @@ def test_signing_in_as_guest_ends_the_host_session(tmp_path, monkeypatch) -> Non
         assert host_page.status_code == 303
         assert host_page.headers["location"].startswith("/host/login")
 
-        guest_page = client.get("/guest/bookings")
+        guest_page = client.get("/client/bookings")
         assert guest_page.status_code == 200
-        assert "Host sign out" not in guest_page.text
+        assert "Host login" in guest_page.text
+        assert "Sign out" in guest_page.text
         assert "Save hours" not in guest_page.text
 
 
 def test_guest_can_register_and_book(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
         created = client.post(
-            "/guest/register",
+            "/client/register",
             data={
                 "name": "Riya Shah",
                 "email": "riya@example.com",
                 "password": "guest-pass-123",
-                "next": "/guest/bookings",
+                "next": "/client/bookings",
             },
             follow_redirects=False,
         )
         assert created.status_code == 303
         day, start = _book(client)
-        confirmation = client.get("/guest/bookings")
+        confirmation = client.get("/client/bookings")
         assert "Riya Shah" in confirmation.text
         assert "30-minute meeting" in confirmation.text
         taken = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})

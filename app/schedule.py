@@ -133,6 +133,7 @@ def open_choices(
     guest_date: date,
     guest_zone: str,
     now: datetime | None = None,
+    ignore_booking_id: int | None = None,
 ) -> list[SlotChoice] | None:
     loaded = _load(session, slug)
     if loaded is None:
@@ -144,7 +145,7 @@ def open_choices(
         guest_date=guest_date,
         host_zone=user.timezone,
         guest_zone=guest_zone,
-        busy=_busy(session, event.id),
+        busy=_busy(session, event.id, ignore_booking_id),
         now=now,
     )
     zone = ZoneInfo(guest_zone)
@@ -237,7 +238,7 @@ def saved_booking(session: Session, slug: str, booking_id: int) -> SavedBooking 
         cancelled=booking.cancelled,
         guest_id=booking.guest_id,
         cancel_reason=booking.cancel_reason or "",
-        cancelled_by=booking.cancelled_by or "",
+        cancelled_by=_cancelled_by_label(booking.cancelled_by),
         calendar_url=google_calendar_url(
             title=f"{event.title} with {user.name}",
             start=booking.start_utc,
@@ -264,7 +265,7 @@ def cancel_booking(
     if host_slug is not None and user.slug != host_slug:
         raise FormError("That meeting is not on this host's calendar.")
     if guest is not None and not _guest_owns(booking, guest):
-        raise FormError("That meeting belongs to another guest.")
+        raise FormError("That meeting belongs to another client.")
     if host_slug is None and guest is None:
         raise FormError("Sign in to cancel this meeting.")
     cleaned = " ".join(reason.split())
@@ -274,7 +275,7 @@ def cancel_booking(
         raise FormError("Keep the reason under 300 characters.")
     booking.cancelled = True
     booking.cancel_reason = cleaned
-    booking.cancelled_by = "host" if host_slug is not None else "guest"
+    booking.cancelled_by = "host" if host_slug is not None else "client"
     session.commit()
     return booking
 
@@ -510,18 +511,79 @@ def _cancelled(
             guest_timezone=booking.guest_timezone,
             calendar_url="",
             cancel_reason=booking.cancel_reason or "",
-            cancelled_by=booking.cancelled_by or "",
+            cancelled_by=_cancelled_by_label(booking.cancelled_by),
         )
         for booking in bookings
     )
 
 
-def google_calendar_url(*, title: str, start: datetime, end: datetime, details: str) -> str:
-    """Open Google Calendar through sign-in so the event details survive login.
+def reschedule_booking(
+    session: Session,
+    booking_id: int,
+    *,
+    start: datetime,
+    host_slug: str | None = None,
+    guest: Guest | None = None,
+    guest_timezone: str | None = None,
+    now: datetime | None = None,
+) -> Booking:
+    """Move a meeting to another open slot. The old time becomes free."""
 
-    A bare calendar link loses every parameter after the first when Google
-    sends a signed-out visitor to the login page. Encoding the whole event
-    URL as the login continue target keeps the title and time.
+    booking = session.get(Booking, booking_id)
+    if booking is None or booking.cancelled:
+        raise FormError("That meeting cannot be rescheduled.")
+    user = booking.event_type.owner
+    if host_slug is not None and user.slug != host_slug:
+        raise FormError("That meeting is not on this host's calendar.")
+    if guest is not None and not _guest_owns(booking, guest):
+        raise FormError("That meeting belongs to another client.")
+    if host_slug is None and guest is None:
+        raise FormError("Sign in to reschedule this meeting.")
+
+    zone_name = guest_timezone or booking.guest_timezone
+    try:
+        guest_zone = ZoneInfo(zone_name)
+    except ZoneInfoNotFoundError as exc:
+        raise FormError("Choose a valid time zone.") from exc
+
+    event = booking.event_type
+    windows = list(
+        session.scalars(select(WeeklyWindow).where(WeeklyWindow.event_type_id == event.id)).all()
+    )
+    start_utc = start.astimezone(timezone.utc).replace(microsecond=0)
+    guest_date = start_utc.astimezone(guest_zone).date()
+    open_slots = available_slots(
+        rules=_rules(windows),
+        duration_minutes=event.duration_minutes,
+        guest_date=guest_date,
+        host_zone=user.timezone,
+        guest_zone=guest_zone,
+        busy=_busy(session, event.id, booking.id),
+        now=now,
+    )
+    allowed = {slot.replace(microsecond=0) for slot in open_slots}
+    if start_utc not in allowed:
+        raise SlotUnavailable()
+
+    booking.start_utc = start_utc
+    booking.end_utc = start_utc + timedelta(minutes=event.duration_minutes)
+    if guest_timezone:
+        booking.guest_timezone = str(guest_zone)
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise SlotUnavailable() from exc
+    return booking
+
+
+def google_calendar_url(*, title: str, start: datetime, end: datetime, details: str) -> str:
+    """Open Google Calendar through AddSession so this role can pick its own account.
+
+    ServiceLogin reuses whichever Google account is already signed in, so a
+    host login and a client login would land on the same calendar. AddSession
+    asks which Google account to use. Encoding the whole event URL as the
+    continue target keeps the title and time after that choice.
     """
 
     start_utc = start.astimezone(timezone.utc)
@@ -533,7 +595,29 @@ def google_calendar_url(*, title: str, start: datetime, end: datetime, details: 
     )
     calendar_url = f"https://calendar.google.com/calendar/render?{calendar_query}"
     login_query = urlencode({"service": "cl", "continue": calendar_url}, quote_via=quote)
-    return f"https://accounts.google.com/ServiceLogin?{login_query}"
+    return f"https://accounts.google.com/AddSession?{login_query}"
+
+
+def host_calendar_url(session: Session, slug: str, booking_id: int) -> str | None:
+    booking = session.get(Booking, booking_id)
+    if booking is None or booking.cancelled:
+        return None
+    event = booking.event_type
+    user = event.owner
+    if user.slug != slug:
+        return None
+    return google_calendar_url(
+        title=f"{event.title} with {booking.guest_name}",
+        start=booking.start_utc,
+        end=booking.end_utc,
+        details=f"Meeting with {booking.guest_name} ({booking.guest_email}).",
+    )
+
+
+def _cancelled_by_label(value: str | None) -> str:
+    if value == "guest":
+        return "client"
+    return value or ""
 
 
 def _hhmm(minute: int) -> str:
@@ -572,10 +656,11 @@ def _rules(windows: list[WeeklyWindow]) -> list[AvailabilityRule]:
     ]
 
 
-def _busy(session: Session, event_id: int) -> list[BusyInterval]:
-    bookings = session.scalars(
-        select(Booking).where(Booking.event_type_id == event_id, Booking.cancelled.is_(False))
-    ).all()
+def _busy(session: Session, event_id: int, ignore_booking_id: int | None = None) -> list[BusyInterval]:
+    filters = [Booking.event_type_id == event_id, Booking.cancelled.is_(False)]
+    if ignore_booking_id is not None:
+        filters.append(Booking.id != ignore_booking_id)
+    bookings = session.scalars(select(Booking).where(*filters)).all()
     return [BusyInterval(start=booking.start_utc, end=booking.end_utc) for booking in bookings]
 
 

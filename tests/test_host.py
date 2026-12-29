@@ -73,7 +73,7 @@ def test_host_sees_an_empty_list_then_the_booking(tmp_path, monkeypatch) -> None
 
         day = _future_weekday(3)
         guest = client.post(
-            "/guest/login",
+            "/client/login",
             data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/book/alex"},
             follow_redirects=False,
         )
@@ -102,8 +102,13 @@ def test_host_sees_an_empty_list_then_the_booking(tmp_path, monkeypatch) -> None
         assert "Sam Patel" in dashboard.text
         assert "sam@example.com" in dashboard.text
         assert "Add to Google Calendar" in dashboard.text
-        assert "accounts.google.com/ServiceLogin" in dashboard.text
-        assert "calendar.google.com%2Fcalendar%2Frender" in dashboard.text
+        assert "Reschedule" in dashboard.text
+        booking_id = re.search(r"/host/alex/bookings/(\d+)/cancel", dashboard.text)
+        assert booking_id is not None
+        calendar = client.get(f"/host/alex/bookings/{booking_id.group(1)}/calendar")
+        assert "Host Google Calendar" in calendar.text
+        assert "accounts.google.com/AddSession" in calendar.text
+        assert "calendar.google.com%2Fcalendar%2Frender" in calendar.text
         assert "No upcoming bookings." not in dashboard.text
 
 
@@ -126,7 +131,7 @@ def test_saving_hours_changes_the_guest_slots(tmp_path, monkeypatch) -> None:
         assert "Intro call" in page.text
 
         guest = client.post(
-            "/guest/login",
+            "/client/login",
             data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/book/alex"},
             follow_redirects=False,
         )
@@ -148,7 +153,7 @@ def test_hours_that_end_before_they_start_are_rejected(tmp_path, monkeypatch) ->
         assert "Monday must end after it starts." in rejected.text
 
         guest = client.post(
-            "/guest/login",
+            "/client/login",
             data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/book/alex"},
             follow_redirects=False,
         )

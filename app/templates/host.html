@@ -26,9 +26,10 @@
       <li class="py-3 text-sm">
         <p class="font-medium">{{ booking.guest_name }}</p>
         <p class="text-stone-600">{{ booking.when }}</p>
-        <p class="text-stone-500">{{ booking.guest_email }} · guest in {{ booking.guest_timezone }}</p>
+        <p class="text-stone-500">{{ booking.guest_email }} · client in {{ booking.guest_timezone }}</p>
         <div class="mt-2 flex flex-wrap gap-2">
-          <a href="{{ booking.calendar_url }}" target="_blank" rel="noopener noreferrer" class="rounded-lg bg-stone-900 px-3 py-2 text-sm font-medium text-white">Add to Google Calendar</a>
+          <a href="/host/{{ page.slug }}/bookings/{{ booking.id }}/calendar" class="rounded-lg bg-stone-900 px-3 py-2 text-sm font-medium text-white">Add to Google Calendar</a>
+          <a href="/host/{{ page.slug }}/bookings/{{ booking.id }}/reschedule" class="rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium">Reschedule</a>
           <a href="/host/{{ page.slug }}/bookings/{{ booking.id }}/cancel" class="rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium">Cancel meeting</a>
         </div>
       </li>

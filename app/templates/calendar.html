@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }} · TimeKnot{% endblock %}
+{% block body %}
+<article class="mx-auto max-w-lg rounded-2xl bg-white px-6 py-8 shadow-sm ring-1 ring-stone-200">
+  <p class="text-sm text-stone-500">{{ heading }}</p>
+  <h1 class="mt-2 text-2xl font-semibold tracking-tight">{{ title }}</h1>
+  <p class="mt-2 text-stone-600">{{ when }}</p>
+  <p class="mt-4 text-sm text-stone-600">{{ message }}</p>
+  <p class="mt-6">
+    <a href="{{ calendar_url }}" target="_blank" rel="noopener noreferrer" class="inline-block rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white">Continue to Google Calendar</a>
+  </p>
+  <p class="mt-6 text-sm">
+    <a class="text-stone-600 underline" href="{{ back_url }}">Back</a>
+  </p>
+</article>
+{% endblock %}

@@ -1,4 +1,4 @@
-"""Booking pages. Host and guest pages require a signed-in session."""
+"""Booking pages. Host and client pages require a signed-in session."""
 
 from __future__ import annotations
 
@@ -31,8 +31,10 @@ from app.schedule import (
     CANCEL_CHOICES,
     guest_bookings,
     guest_cancelled_bookings,
+    host_calendar_url,
     host_page,
     open_choices,
+    reschedule_booking,
     resolve_cancel_reason,
     save_host,
     saved_booking,
@@ -109,7 +111,7 @@ def book_page(
         nxt = request.url.path
         if request.url.query:
             nxt = f"{nxt}?{request.url.query}"
-        return RedirectResponse(f"/guest/login?{urlencode({'next': nxt})}", status_code=303)
+        return RedirectResponse(f"/client/login?{urlencode({'next': nxt})}", status_code=303)
 
     zone = _zone_or_400(tz, fallback=page.host_zone)
     guest_date = _date_or_400(date_value, zone)
@@ -147,7 +149,7 @@ def details_page(
     guest = _guest(request, session)
     if guest is None:
         nxt = f"/book/{slug}/details?{urlencode({'start': start, 'tz': tz})}"
-        return RedirectResponse(f"/guest/login?{urlencode({'next': nxt})}", status_code=303)
+        return RedirectResponse(f"/client/login?{urlencode({'next': nxt})}", status_code=303)
     try:
         start_at = _parse_start(start)
         zone = ZoneInfo(tz)
@@ -185,7 +187,7 @@ def create_booking(
         raise HTTPException(status_code=404, detail="No scheduling page for that link.")
     guest = _guest(request, session)
     if guest is None:
-        return RedirectResponse("/guest/login", status_code=303)
+        return RedirectResponse("/client/login", status_code=303)
 
     try:
         start_at = _parse_start(start)
@@ -393,25 +395,142 @@ def host_cancel(
     return RedirectResponse(f"/host/{slug}", status_code=303)
 
 
-@app.get("/guest/login")
+@app.get("/host/{slug}/bookings/{booking_id}/calendar")
+def host_calendar_page(request: Request, slug: str, booking_id: int, session: Session = Depends(get_db)):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    booking = saved_booking(session, slug, booking_id)
+    calendar_url = host_calendar_url(session, slug, booking_id)
+    if booking is None or calendar_url is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _calendar_page(
+        request,
+        heading="Host Google Calendar",
+        title=f"{booking.title} with {booking.guest_name}",
+        when=booking.host_when,
+        message="Sign in with the Google account for this host. This calendar login is separate from the client calendar.",
+        calendar_url=calendar_url,
+        back_url=f"/host/{slug}",
+    )
+
+
+@app.get("/host/{slug}/bookings/{booking_id}/reschedule")
+def host_reschedule_page(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    date_value: str | None = Query(default=None, alias="date"),
+    tz: str | None = Query(default=None),
+    session: Session = Depends(get_db),
+):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    if booking.cancelled:
+        return RedirectResponse(f"/host/{slug}", status_code=303)
+    return _reschedule_page(
+        request,
+        session,
+        booking,
+        date_value=date_value,
+        tz=tz or booking.host_zone,
+        form_action=f"/host/{slug}/bookings/{booking_id}/reschedule",
+        confirm_base=f"/host/{slug}/bookings/{booking_id}/reschedule/details",
+        back_url=f"/host/{slug}",
+        title=f"{booking.title} with {booking.guest_name}",
+        current_when=booking.host_when,
+    )
+
+
+@app.get("/host/{slug}/bookings/{booking_id}/reschedule/details")
+def host_reschedule_details(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    start: str = Query(),
+    tz: str = Query(),
+    session: Session = Depends(get_db),
+):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    if booking.cancelled:
+        return RedirectResponse(f"/host/{slug}", status_code=303)
+    return _reschedule_confirm(
+        request,
+        session,
+        booking,
+        start=start,
+        tz=tz,
+        action=f"/host/{slug}/bookings/{booking_id}/reschedule",
+        back_url=f"/host/{slug}/bookings/{booking_id}/reschedule?{urlencode({'tz': tz})}",
+        title=f"{booking.title} with {booking.guest_name}",
+        current_when=booking.host_when,
+    )
+
+
+@app.post("/host/{slug}/bookings/{booking_id}/reschedule")
+def host_reschedule(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    start: str = Form(),
+    tz: str = Form(),
+    session: Session = Depends(get_db),
+):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    try:
+        start_at = _parse_start(start)
+        reschedule_booking(session, booking_id, start=start_at, host_slug=slug)
+    except (FormError, SlotUnavailable) as exc:
+        message = exc.message if isinstance(exc, FormError) else "That time is no longer available."
+        return _reschedule_confirm(
+            request,
+            session,
+            booking,
+            start=start,
+            tz=tz,
+            action=f"/host/{slug}/bookings/{booking_id}/reschedule",
+            back_url=f"/host/{slug}/bookings/{booking_id}/reschedule?{urlencode({'tz': tz})}",
+            title=f"{booking.title} with {booking.guest_name}",
+            current_when=booking.host_when,
+            error=message,
+            status_code=409 if isinstance(exc, SlotUnavailable) else 400,
+        )
+    return RedirectResponse(f"/host/{slug}", status_code=303)
+
+
+@app.get("/client/login")
 def guest_login_page(request: Request, next: str | None = Query(default=None)):
     return TEMPLATES.TemplateResponse(
         request,
         "login.html",
         {
             "role": "guest",
-            "title": "Guest login",
-            "action": "/guest/login",
-            "next": safe_next(next, "/guest/bookings"),
+            "title": "Client login",
+            "action": "/client/login",
+            "next": safe_next(next, "/client/bookings"),
             "error": None,
             "email": "",
-            "hint": f"Seeded guest: {GUEST_EMAIL} / {GUEST_PASSWORD}",
-            "register_url": f"/guest/register?{urlencode({'next': safe_next(next, '/guest/bookings')})}",
+            "hint": f"Seeded client: {GUEST_EMAIL} / {GUEST_PASSWORD}",
+            "register_url": f"/client/register?{urlencode({'next': safe_next(next, '/client/bookings')})}",
         },
     )
 
 
-@app.post("/guest/login")
+@app.post("/client/login")
 def guest_login(
     request: Request,
     email: str = Form(),
@@ -420,20 +539,20 @@ def guest_login(
     session: Session = Depends(get_db),
 ):
     guest = session.scalar(select(Guest).where(Guest.email == email.strip().lower()))
-    destination = safe_next(next, "/guest/bookings")
+    destination = safe_next(next, "/client/bookings")
     if guest is None or not verify_password(password, guest.password_hash):
         return TEMPLATES.TemplateResponse(
             request,
             "login.html",
             {
                 "role": "guest",
-                "title": "Guest login",
-                "action": "/guest/login",
+                "title": "Client login",
+                "action": "/client/login",
                 "next": destination,
                 "error": "Email or password is wrong.",
                 "email": email,
-                "hint": f"Seeded guest: {GUEST_EMAIL} / {GUEST_PASSWORD}",
-                "register_url": f"/guest/register?{urlencode({'next': destination})}",
+                "hint": f"Seeded client: {GUEST_EMAIL} / {GUEST_PASSWORD}",
+                "register_url": f"/client/register?{urlencode({'next': destination})}",
             },
             status_code=401,
         )
@@ -442,16 +561,16 @@ def guest_login(
     return response
 
 
-@app.get("/guest/register")
+@app.get("/client/register")
 def guest_register_page(request: Request, next: str | None = Query(default=None)):
     return TEMPLATES.TemplateResponse(
         request,
         "register.html",
-        {"next": safe_next(next, "/guest/bookings"), "error": None, "name": "", "email": ""},
+        {"next": safe_next(next, "/client/bookings"), "error": None, "name": "", "email": ""},
     )
 
 
-@app.post("/guest/register")
+@app.post("/client/register")
 def guest_register(
     request: Request,
     name: str = Form(),
@@ -460,7 +579,7 @@ def guest_register(
     next: str = Form(default=""),
     session: Session = Depends(get_db),
 ):
-    destination = safe_next(next, "/guest/bookings")
+    destination = safe_next(next, "/client/bookings")
     cleaned_name = " ".join(name.split())
     cleaned_email = email.strip().lower()
     error = None
@@ -496,21 +615,21 @@ def guest_register(
     return response
 
 
-@app.post("/guest/logout")
+@app.post("/client/logout")
 def guest_logout():
     response = RedirectResponse("/", status_code=303)
     clear_session(response, "guest")
     return response
 
 
-@app.get("/guest/bookings")
+@app.get("/client/bookings")
 def guest_booking_list(request: Request, session: Session = Depends(get_db)):
     guest = _guest(request, session)
     if guest is None:
-        return RedirectResponse("/guest/login?next=/guest/bookings", status_code=303)
+        return RedirectResponse("/client/login?next=/client/bookings", status_code=303)
     return TEMPLATES.TemplateResponse(
         request,
-        "guest_bookings.html",
+        "client_bookings.html",
         {
             "guest": guest,
             "bookings": guest_bookings(session, guest),
@@ -520,26 +639,26 @@ def guest_booking_list(request: Request, session: Session = Depends(get_db)):
     )
 
 
-@app.get("/guest/bookings/{booking_id}/cancel")
+@app.get("/client/bookings/{booking_id}/cancel")
 def guest_cancel_page(request: Request, booking_id: int, session: Session = Depends(get_db)):
     guest = _guest(request, session)
     if guest is None:
-        return RedirectResponse("/guest/login?next=/guest/bookings", status_code=303)
+        return RedirectResponse("/client/login?next=/client/bookings", status_code=303)
     booking = _guest_booking(session, guest, booking_id)
     if booking is None:
         raise HTTPException(status_code=404, detail="No booking for that link.")
     if booking.cancelled:
-        return RedirectResponse("/guest/bookings", status_code=303)
+        return RedirectResponse("/client/bookings", status_code=303)
     return _cancel_form(
         request,
-        action=f"/guest/bookings/{booking_id}/cancel",
-        back_url="/guest/bookings",
+        action=f"/client/bookings/{booking_id}/cancel",
+        back_url="/client/bookings",
         title=f"{booking.title} with {booking.host_name}",
         when=booking.guest_when,
     )
 
 
-@app.post("/guest/bookings/{booking_id}/cancel")
+@app.post("/client/bookings/{booking_id}/cancel")
 def guest_cancel(
     request: Request,
     booking_id: int,
@@ -549,7 +668,7 @@ def guest_cancel(
 ):
     guest = _guest(request, session)
     if guest is None:
-        return RedirectResponse("/guest/login?next=/guest/bookings", status_code=303)
+        return RedirectResponse("/client/login?next=/client/bookings", status_code=303)
     booking = _guest_booking(session, guest, booking_id)
     if booking is None:
         raise HTTPException(status_code=404, detail="No booking for that link.")
@@ -563,8 +682,8 @@ def guest_cancel(
     except FormError as exc:
         return _cancel_form(
             request,
-            action=f"/guest/bookings/{booking_id}/cancel",
-            back_url="/guest/bookings",
+            action=f"/client/bookings/{booking_id}/cancel",
+            back_url="/client/bookings",
             title=f"{booking.title} with {booking.host_name}",
             when=booking.guest_when,
             error=exc.message,
@@ -572,7 +691,126 @@ def guest_cancel(
             custom_reason=custom_reason,
             status_code=400,
         )
-    return RedirectResponse("/guest/bookings", status_code=303)
+    return RedirectResponse("/client/bookings", status_code=303)
+
+
+@app.get("/client/bookings/{booking_id}/calendar")
+def client_calendar_page(request: Request, booking_id: int, session: Session = Depends(get_db)):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login?next=/client/bookings", status_code=303)
+    booking = _guest_booking(session, guest, booking_id)
+    if booking is None or booking.cancelled:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _calendar_page(
+        request,
+        heading="Client Google Calendar",
+        title=f"{booking.title} with {booking.host_name}",
+        when=booking.guest_when,
+        message="Sign in with the Google account for this client. This calendar login is separate from the host calendar.",
+        calendar_url=booking.calendar_url,
+        back_url="/client/bookings",
+    )
+
+
+@app.get("/client/bookings/{booking_id}/reschedule")
+def client_reschedule_page(
+    request: Request,
+    booking_id: int,
+    date_value: str | None = Query(default=None, alias="date"),
+    tz: str | None = Query(default=None),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login?next=/client/bookings", status_code=303)
+    booking = _guest_booking(session, guest, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    if booking.cancelled:
+        return RedirectResponse("/client/bookings", status_code=303)
+    return _reschedule_page(
+        request,
+        session,
+        booking,
+        date_value=date_value,
+        tz=tz or booking.guest_timezone,
+        form_action=f"/client/bookings/{booking_id}/reschedule",
+        confirm_base=f"/client/bookings/{booking_id}/reschedule/details",
+        back_url="/client/bookings",
+        title=f"{booking.title} with {booking.host_name}",
+        current_when=booking.guest_when,
+    )
+
+
+@app.get("/client/bookings/{booking_id}/reschedule/details")
+def client_reschedule_details(
+    request: Request,
+    booking_id: int,
+    start: str = Query(),
+    tz: str = Query(),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login?next=/client/bookings", status_code=303)
+    booking = _guest_booking(session, guest, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    if booking.cancelled:
+        return RedirectResponse("/client/bookings", status_code=303)
+    return _reschedule_confirm(
+        request,
+        session,
+        booking,
+        start=start,
+        tz=tz,
+        action=f"/client/bookings/{booking_id}/reschedule",
+        back_url=f"/client/bookings/{booking_id}/reschedule?{urlencode({'tz': tz})}",
+        title=f"{booking.title} with {booking.host_name}",
+        current_when=booking.guest_when,
+    )
+
+
+@app.post("/client/bookings/{booking_id}/reschedule")
+def client_reschedule(
+    request: Request,
+    booking_id: int,
+    start: str = Form(),
+    tz: str = Form(),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login?next=/client/bookings", status_code=303)
+    booking = _guest_booking(session, guest, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    try:
+        start_at = _parse_start(start)
+        reschedule_booking(
+            session,
+            booking_id,
+            start=start_at,
+            guest=guest,
+            guest_timezone=tz,
+        )
+    except (FormError, SlotUnavailable) as exc:
+        message = exc.message if isinstance(exc, FormError) else "That time is no longer available."
+        return _reschedule_confirm(
+            request,
+            session,
+            booking,
+            start=start,
+            tz=tz,
+            action=f"/client/bookings/{booking_id}/reschedule",
+            back_url=f"/client/bookings/{booking_id}/reschedule?{urlencode({'tz': tz})}",
+            title=f"{booking.title} with {booking.host_name}",
+            current_when=booking.guest_when,
+            error=message,
+            status_code=409 if isinstance(exc, SlotUnavailable) else 400,
+        )
+    return RedirectResponse("/client/bookings", status_code=303)
 
 
 @app.get("/book/{slug}/booked/{booking_id}")
@@ -602,7 +840,7 @@ def guest_cancel_from_confirmation_page(
 ):
     guest = _guest(request, session)
     if guest is None:
-        return RedirectResponse("/guest/login", status_code=303)
+        return RedirectResponse("/client/login", status_code=303)
     booking = saved_booking(session, slug, booking_id)
     if booking is None:
         raise HTTPException(status_code=404, detail="No booking for that link.")
@@ -630,7 +868,7 @@ def guest_cancel_from_confirmation(
 ):
     guest = _guest(request, session)
     if guest is None:
-        return RedirectResponse("/guest/login", status_code=303)
+        return RedirectResponse("/client/login", status_code=303)
     booking = saved_booking(session, slug, booking_id)
     if booking is None:
         raise HTTPException(status_code=404, detail="No booking for that link.")
@@ -656,6 +894,149 @@ def guest_cancel_from_confirmation(
     return RedirectResponse(f"/book/{slug}/booked/{booking_id}", status_code=303)
 
 
+@app.get("/book/{slug}/booked/{booking_id}/calendar")
+def client_calendar_from_confirmation(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login", status_code=303)
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None or booking.cancelled:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    if not (booking.guest_id == guest.id or booking.guest_email.lower() == guest.email.lower()):
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _calendar_page(
+        request,
+        heading="Client Google Calendar",
+        title=f"{booking.title} with {booking.host_name}",
+        when=booking.guest_when,
+        message="Sign in with the Google account for this client. This calendar login is separate from the host calendar.",
+        calendar_url=booking.calendar_url,
+        back_url=f"/book/{slug}/booked/{booking_id}",
+    )
+
+
+@app.get("/book/{slug}/booked/{booking_id}/reschedule")
+def client_reschedule_from_confirmation(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    date_value: str | None = Query(default=None, alias="date"),
+    tz: str | None = Query(default=None),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login", status_code=303)
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    if booking.cancelled:
+        return RedirectResponse(f"/book/{slug}/booked/{booking_id}", status_code=303)
+    if not (booking.guest_id == guest.id or booking.guest_email.lower() == guest.email.lower()):
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _reschedule_page(
+        request,
+        session,
+        booking,
+        date_value=date_value,
+        tz=tz or booking.guest_timezone,
+        form_action=f"/book/{slug}/booked/{booking_id}/reschedule",
+        confirm_base=f"/book/{slug}/booked/{booking_id}/reschedule/details",
+        back_url=f"/book/{slug}/booked/{booking_id}",
+        title=f"{booking.title} with {booking.host_name}",
+        current_when=booking.guest_when,
+    )
+
+
+@app.get("/book/{slug}/booked/{booking_id}/reschedule/details")
+def client_reschedule_details_from_confirmation(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    start: str = Query(),
+    tz: str = Query(),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login", status_code=303)
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    if booking.cancelled:
+        return RedirectResponse(f"/book/{slug}/booked/{booking_id}", status_code=303)
+    if not (booking.guest_id == guest.id or booking.guest_email.lower() == guest.email.lower()):
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _reschedule_confirm(
+        request,
+        session,
+        booking,
+        start=start,
+        tz=tz,
+        action=f"/book/{slug}/booked/{booking_id}/reschedule",
+        back_url=f"/book/{slug}/booked/{booking_id}/reschedule?{urlencode({'tz': tz})}",
+        title=f"{booking.title} with {booking.host_name}",
+        current_when=booking.guest_when,
+    )
+
+
+@app.post("/book/{slug}/booked/{booking_id}/reschedule")
+def client_reschedule_submit_from_confirmation(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    start: str = Form(),
+    tz: str = Form(),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login", status_code=303)
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    try:
+        start_at = _parse_start(start)
+        reschedule_booking(
+            session,
+            booking_id,
+            start=start_at,
+            guest=guest,
+            guest_timezone=tz,
+        )
+    except (FormError, SlotUnavailable) as exc:
+        message = exc.message if isinstance(exc, FormError) else "That time is no longer available."
+        return _reschedule_confirm(
+            request,
+            session,
+            booking,
+            start=start,
+            tz=tz,
+            action=f"/book/{slug}/booked/{booking_id}/reschedule",
+            back_url=f"/book/{slug}/booked/{booking_id}/reschedule?{urlencode({'tz': tz})}",
+            title=f"{booking.title} with {booking.host_name}",
+            current_when=booking.guest_when,
+            error=message,
+            status_code=409 if isinstance(exc, SlotUnavailable) else 400,
+        )
+    return RedirectResponse(f"/book/{slug}/booked/{booking_id}", status_code=303)
+
+
+@app.api_route("/guest", methods=["GET", "POST"])
+@app.api_route("/guest/{path:path}", methods=["GET", "POST"])
+def legacy_guest_paths(request: Request, path: str = ""):
+    target = "/client" + (f"/{path}" if path else "")
+    if request.url.query:
+        target = f"{target}?{request.url.query}"
+    status = 307 if request.method == "POST" else 303
+    return RedirectResponse(target, status_code=status)
+
+
 def _guest_booking(session: Session, guest, booking_id: int):
     booking = session.get(Booking, booking_id)
     if booking is None:
@@ -666,6 +1047,146 @@ def _guest_booking(session: Session, guest, booking_id: int):
     if item.guest_id == guest.id or item.guest_email.lower() == guest.email.lower():
         return item
     return None
+
+
+def _calendar_page(
+    request: Request,
+    *,
+    heading: str,
+    title: str,
+    when: str,
+    message: str,
+    calendar_url: str,
+    back_url: str,
+):
+    return TEMPLATES.TemplateResponse(
+        request,
+        "calendar.html",
+        {
+            "heading": heading,
+            "title": title,
+            "when": when,
+            "message": message,
+            "calendar_url": calendar_url,
+            "back_url": back_url,
+        },
+    )
+
+
+def _reschedule_page(
+    request: Request,
+    session: Session,
+    booking,
+    *,
+    date_value: str | None,
+    tz: str,
+    form_action: str,
+    confirm_base: str,
+    back_url: str,
+    title: str,
+    current_when: str,
+    error: str | None = None,
+):
+    zone = _zone_or_400(tz, fallback=booking.guest_timezone)
+    chosen = _date_or_400(date_value, zone)
+    today = datetime.now(zone).date()
+    choices = open_choices(
+        session,
+        booking.slug,
+        chosen,
+        str(zone),
+        ignore_booking_id=booking.id,
+    )
+    params_base = {"tz": str(zone)}
+    prev_url = None
+    if chosen > today:
+        prev_url = f"{form_action}?{urlencode({**params_base, 'date': (chosen - timedelta(days=1)).isoformat()})}"
+    next_url = f"{form_action}?{urlencode({**params_base, 'date': (chosen + timedelta(days=1)).isoformat()})}"
+    return TEMPLATES.TemplateResponse(
+        request,
+        "reschedule.html",
+        {
+            "title": title,
+            "current_when": current_when,
+            "date_heading": _date_heading(chosen),
+            "chosen_date": chosen.isoformat(),
+            "today": today.isoformat(),
+            "tz": str(zone),
+            "zones": _zone_options(str(zone)),
+            "slots": choices or [],
+            "form_action": form_action,
+            "confirm_base": confirm_base,
+            "prev_url": prev_url,
+            "next_url": next_url,
+            "back_url": back_url,
+            "error": error,
+        },
+    )
+
+
+def _reschedule_confirm(
+    request: Request,
+    session: Session,
+    booking,
+    *,
+    start: str,
+    tz: str,
+    action: str,
+    back_url: str,
+    title: str,
+    current_when: str,
+    error: str | None = None,
+    status_code: int = 200,
+):
+    try:
+        start_at = _parse_start(start)
+        zone = ZoneInfo(tz)
+    except (FormError, ZoneInfoNotFoundError) as exc:
+        message = exc.message if isinstance(exc, FormError) else "Choose a valid time zone."
+        return TEMPLATES.TemplateResponse(
+            request,
+            "reschedule_confirm.html",
+            {
+                "title": title,
+                "current_when": current_when,
+                "new_when": "",
+                "tz": tz,
+                "start": start,
+                "action": action,
+                "back_url": back_url,
+                "error": error or message,
+                "show_form": False,
+            },
+            status_code=400,
+        )
+    choices = open_choices(
+        session,
+        booking.slug,
+        start_at.astimezone(zone).date(),
+        str(zone),
+        ignore_booking_id=booking.id,
+    )
+    still_open = any(choice.start == start_at.isoformat() for choice in choices or [])
+    page_error = error
+    if not still_open and page_error is None:
+        page_error = "That time is no longer available."
+        status_code = 409
+    return TEMPLATES.TemplateResponse(
+        request,
+        "reschedule_confirm.html",
+        {
+            "title": title,
+            "current_when": current_when,
+            "new_when": format_when(start_at, str(zone)),
+            "tz": str(zone),
+            "start": start_at.isoformat(),
+            "action": action,
+            "back_url": back_url,
+            "error": page_error,
+            "show_form": still_open,
+        },
+        status_code=status_code if page_error else 200,
+    )
 
 
 def _cancel_form(

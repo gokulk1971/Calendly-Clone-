@@ -21,8 +21,8 @@ def client(tmp_path, monkeypatch):
     init_db()
     with TestClient(app) as test_client:
         signed_in = test_client.post(
-            "/guest/login",
-            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/guest/bookings"},
+            "/client/login",
+            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/client/bookings"},
             follow_redirects=False,
         )
         assert signed_in.status_code == 303
@@ -46,7 +46,7 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     assert page.status_code == 200
     assert "30-minute meeting" in page.text
     assert "9:00 AM" in page.text
-    assert 'href="/guest/bookings">Your bookings</a>' in page.text
+    assert 'href="/client/bookings">Your bookings</a>' in page.text
     assert 'href="/book/alex">Book a meeting</a>' not in page.text
 
     start = _slot_starts(page.text)[0]
@@ -68,8 +68,10 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     assert "You're booked" in confirmation.text
     assert "Sam Patel" in confirmation.text
     assert "Add to Google Calendar" in confirmation.text
-    assert "accounts.google.com/ServiceLogin" in confirmation.text
-    assert "calendar.google.com%2Fcalendar%2Frender" in confirmation.text
+    calendar = client.get(confirmation.url.path + "/calendar")
+    assert "Client Google Calendar" in calendar.text
+    assert "accounts.google.com/AddSession" in calendar.text
+    assert "calendar.google.com%2Fcalendar%2Frender" in calendar.text
 
     again = client.post(
         "/book/alex",
@@ -121,7 +123,7 @@ def test_home_page_does_not_open_the_booking_page(tmp_path, monkeypatch) -> None
         assert "TimeKnot" in home.text
         assert "Pick a time without the back and forth." in home.text
         assert "Sign up for free" in home.text
-        assert 'href="/guest/register"' in home.text
+        assert 'href="/client/register"' in home.text
         assert "9:00 AM" not in home.text
 
 
@@ -136,10 +138,10 @@ def test_booking_requires_a_guest_session(tmp_path, monkeypatch) -> None:
             follow_redirects=False,
         )
         assert page.status_code == 303
-        assert page.headers["location"].startswith("/guest/login")
+        assert page.headers["location"].startswith("/client/login")
         assert "9:00 AM" not in page.text
         login = client.get(page.headers["location"])
-        assert "Guest login" in login.text
+        assert "Client login" in login.text
         assert "Host login" in login.text
         assert "TimeKnot" in login.text
 
@@ -153,8 +155,8 @@ def test_database_rejects_a_duplicate_slot(tmp_path, monkeypatch) -> None:
     init_db()
     with TestClient(app) as browser:
         signed_in = browser.post(
-            "/guest/login",
-            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/guest/bookings"},
+            "/client/login",
+            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/client/bookings"},
             follow_redirects=False,
         )
         assert signed_in.status_code == 303

@@ -1,7 +1,7 @@
 """Password checks and a signed session cookie.
 
 The cookie holds a role and an account id. It is signed so a browser
-cannot switch from a guest session to a host session by editing it.
+cannot switch from a client session to a host session by editing it.
 """
 
 from __future__ import annotations

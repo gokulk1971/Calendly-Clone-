@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Reschedule meeting · TimeKnot{% endblock %}
+{% block body %}
+<article class="overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-stone-200 md:grid md:grid-cols-[18rem_1fr]">
+  <header class="bg-stone-900 px-6 py-8 text-stone-100">
+    <p class="text-sm text-stone-300">Reschedule</p>
+    <h1 class="mt-2 text-2xl font-semibold tracking-tight">{{ title }}</h1>
+    <p class="mt-4 text-sm text-stone-300">Current time</p>
+    <p class="mt-1 text-sm">{{ current_when }}</p>
+  </header>
+
+  <section class="px-6 py-8">
+    <h2 class="text-lg font-semibold">{{ date_heading }}</h2>
+    <p class="mt-1 text-sm text-stone-500">Times shown in {{ tz }}</p>
+
+    {% if error %}
+    <p class="mt-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">{{ error }}</p>
+    {% endif %}
+
+    <form method="get" action="{{ form_action }}" class="mt-5 flex flex-col gap-3 sm:flex-row sm:items-end">
+      <label class="block text-sm font-medium">
+        Date
+        <input type="date" name="date" value="{{ chosen_date }}" min="{{ today }}" required class="mt-1 block rounded-lg border border-stone-300 px-3 py-2">
+      </label>
+      <label class="block text-sm font-medium">
+        Time zone
+        <select name="tz" class="mt-1 block rounded-lg border border-stone-300 px-3 py-2">
+          {% for zone in zones %}
+          <option value="{{ zone }}" {% if zone == tz %}selected{% endif %}>{{ zone }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button type="submit" class="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white">Show times</button>
+    </form>
+
+    <div class="mt-4 flex gap-4 text-sm">
+      {% if prev_url %}
+      <a class="text-stone-600 underline" href="{{ prev_url }}">Previous day</a>
+      {% endif %}
+      <a class="text-stone-600 underline" href="{{ next_url }}">Next day</a>
+    </div>
+
+    {% if slots %}
+    <ul class="mt-6 grid max-h-[28rem] gap-2 overflow-y-auto pr-1">
+      {% for slot in slots %}
+      <li>
+        <a href="{{ confirm_base }}?start={{ slot.start | urlencode }}&amp;tz={{ tz | urlencode }}" class="block rounded-lg border border-stone-300 px-4 py-3 text-center font-medium hover:border-stone-900 hover:bg-stone-50">
+          {{ slot.label }}
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="mt-6 rounded-lg bg-stone-50 px-4 py-6 text-sm text-stone-600">No open times on this day.</p>
+    {% endif %}
+
+    <p class="mt-6 text-sm">
+      <a class="text-stone-600 underline" href="{{ back_url }}">Keep current time</a>
+    </p>
+  </section>
+</article>
+{% endblock %}
