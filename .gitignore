@@ -1,5 +1,35 @@
+# Virtual environment
 .venv/
+venv/
+
+# Python
 __pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Tests and tooling
 .pytest_cache/
-*.pyc
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Local SQLite database
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Secrets
+.env
+.env.*
+
+# OS and editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
