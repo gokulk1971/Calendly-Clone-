@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}You're booked{% endblock %}
+{% block body %}
+<article class="mx-auto max-w-lg rounded-2xl bg-white px-6 py-8 shadow-sm ring-1 ring-stone-200">
+  <p class="text-sm font-medium text-emerald-700">Confirmed</p>
+  <h1 class="mt-2 text-2xl font-semibold tracking-tight">You're booked</h1>
+  <p class="mt-2 text-stone-600">{{ booking.title }} with {{ booking.host_name }}</p>
+
+  <dl class="mt-6 space-y-3 text-sm">
+    <div>
+      <dt class="text-stone-500">Your time · {{ booking.guest_timezone }}</dt>
+      <dd class="font-medium">{{ booking.guest_when }}</dd>
+    </div>
+    <div>
+      <dt class="text-stone-500">{{ booking.host_name }}'s time · {{ booking.host_zone }}</dt>
+      <dd class="font-medium">{{ booking.host_when }}</dd>
+    </div>
+    <div>
+      <dt class="text-stone-500">Guest</dt>
+      <dd class="font-medium">{{ booking.guest_name }} · {{ booking.guest_email }}</dd>
+    </div>
+  </dl>
+
+  <p class="mt-6 text-sm">
+    <a class="text-stone-600 underline" href="/book/{{ booking.slug }}">Back to open times</a>
+  </p>
+</article>
+{% endblock %}

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Confirm {{ page.title }}{% endblock %}
+{% block body %}
+<article class="mx-auto max-w-lg rounded-2xl bg-white px-6 py-8 shadow-sm ring-1 ring-stone-200">
+  <p class="text-sm text-stone-500">{{ page.host_name }} · {{ page.duration_minutes }} min</p>
+  <h1 class="mt-2 text-2xl font-semibold tracking-tight">{{ page.title }}</h1>
+
+  {% if guest_when %}
+  <dl class="mt-6 space-y-3 text-sm">
+    <div>
+      <dt class="text-stone-500">Your time · {{ tz }}</dt>
+      <dd class="font-medium">{{ guest_when }}</dd>
+    </div>
+    <div>
+      <dt class="text-stone-500">{{ page.host_name }}'s time · {{ page.host_zone }}</dt>
+      <dd class="font-medium">{{ host_when }}</dd>
+    </div>
+  </dl>
+  {% endif %}
+
+  {% if error %}
+  <p class="mt-6 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">{{ error }}</p>
+  {% endif %}
+
+  {% if show_form %}
+  <form method="post" action="/book/{{ page.slug }}" class="mt-6 space-y-4">
+    <input type="hidden" name="start" value="{{ start }}">
+    <input type="hidden" name="guest_timezone" value="{{ tz }}">
+    <label class="block text-sm font-medium">
+      Name
+      <input name="guest_name" value="{{ guest_name }}" required maxlength="120" autocomplete="name" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+    </label>
+    <label class="block text-sm font-medium">
+      Email
+      <input name="guest_email" value="{{ guest_email }}" type="email" required maxlength="200" autocomplete="email" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+    </label>
+    <button type="submit" class="w-full rounded-lg bg-stone-900 px-4 py-3 text-sm font-medium text-white">Confirm booking</button>
+  </form>
+  {% endif %}
+
+  <p class="mt-6 text-sm">
+    <a class="text-stone-600 underline" href="{{ back_url }}">Choose another time</a>
+  </p>
+</article>
+{% endblock %}

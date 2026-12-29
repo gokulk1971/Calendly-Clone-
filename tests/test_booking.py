@@ -1,0 +1,160 @@
+import re
+from datetime import datetime, timedelta
+from urllib.parse import unquote
+from zoneinfo import ZoneInfo
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app.db import init_db, open_session
+from app.main import app
+from app.models import Booking
+from app.schedule import book_slot, format_when
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'book.db'}")
+    init_db()
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def _thursday() -> str:
+    day = datetime.now(ZoneInfo("America/New_York")).date() + timedelta(days=21)
+    while day.weekday() != 3:
+        day += timedelta(days=1)
+    return day.isoformat()
+
+
+def _slot_starts(html: str) -> list[str]:
+    return [unquote(value) for value in re.findall(r"start=([^\"&]+)", html)]
+
+
+def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None:
+    day = _thursday()
+    page = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+    assert page.status_code == 200
+    assert "30-minute meeting" in page.text
+    assert "9:00 AM" in page.text
+
+    start = _slot_starts(page.text)[0]
+    details = client.get("/book/alex/details", params={"start": start, "tz": "America/New_York"})
+    assert details.status_code == 200
+    assert "Confirm booking" in details.text
+
+    booked = client.post(
+        "/book/alex",
+        data={
+            "guest_name": "Sam Patel",
+            "guest_email": "sam@example.com",
+            "guest_timezone": "America/New_York",
+            "start": start,
+        },
+        follow_redirects=False,
+    )
+    assert booked.status_code == 303
+    confirmation = client.get(booked.headers["location"])
+    assert confirmation.status_code == 200
+    assert "You're booked" in confirmation.text
+    assert "Sam Patel" in confirmation.text
+
+    again = client.post(
+        "/book/alex",
+        data={
+            "guest_name": "Other Guest",
+            "guest_email": "other@example.com",
+            "guest_timezone": "America/New_York",
+            "start": start,
+        },
+    )
+    assert again.status_code == 409
+    assert "no longer available" in again.text
+
+    refreshed = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+    assert start not in _slot_starts(refreshed.text)
+
+
+def test_kolkata_guest_sees_the_same_instant_in_local_time(client: TestClient) -> None:
+    day = _thursday()
+    new_york = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+    kolkata = client.get("/book/alex", params={"date": day, "tz": "Asia/Kolkata"})
+    first = _slot_starts(new_york.text)[0]
+    start = datetime.fromisoformat(first)
+    guest_clock = format_when(start, "Asia/Kolkata").split(" at ")[1]
+    host_clock = format_when(start, "America/New_York").split(" at ")[1]
+
+    assert host_clock == "9:00 AM"
+    assert first in _slot_starts(kolkata.text)
+    assert guest_clock in kolkata.text
+    assert guest_clock != host_clock
+
+    booked = client.post(
+        "/book/alex",
+        data={
+            "guest_name": "Riya Shah",
+            "guest_email": "riya@example.com",
+            "guest_timezone": "Asia/Kolkata",
+            "start": first,
+        },
+        follow_redirects=True,
+    )
+    assert booked.status_code == 200
+    assert guest_clock in booked.text
+    assert host_clock in booked.text
+
+
+def test_invalid_email_is_rejected(client: TestClient) -> None:
+    day = _thursday()
+    page = client.get("/book/alex", params={"date": day, "tz": "UTC"})
+    start = _slot_starts(page.text)[0]
+    response = client.post(
+        "/book/alex",
+        data={
+            "guest_name": "Sam Patel",
+            "guest_email": "not-an-email",
+            "guest_timezone": "UTC",
+            "start": start,
+        },
+    )
+    assert response.status_code == 400
+    assert "valid email" in response.text
+
+
+def test_unknown_host_is_not_found(client: TestClient) -> None:
+    assert client.get("/book/missing").status_code == 404
+
+
+def test_database_rejects_a_duplicate_slot(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'unique.db'}")
+    init_db()
+    with TestClient(app) as browser:
+        day = _thursday()
+        html = browser.get("/book/alex", params={"date": day, "tz": "UTC"})
+        start = datetime.fromisoformat(_slot_starts(html.text)[0])
+    with open_session() as session:
+        booking = book_slot(
+            session,
+            "alex",
+            guest_name="Sam Patel",
+            guest_email="sam@example.com",
+            guest_timezone="UTC",
+            start=start,
+        )
+        session.add(
+            Booking(
+                event_type_id=booking.event_type_id,
+                guest_name="Other Guest",
+                guest_email="other@example.com",
+                guest_timezone="UTC",
+                start_utc=booking.start_utc,
+                end_utc=booking.end_utc,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+        stored = session.scalars(select(Booking)).all()
+        assert len(stored) == 1
