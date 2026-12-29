@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import clear_session, read_session, safe_next, set_session, verify_password, hash_password
 from app.db import get_db, init_db, session_factory
-from app.models import Guest, User
+from app.models import Booking, Guest, User
 from app.schedule import (
     DayHours,
     FormError,
@@ -28,9 +28,12 @@ from app.schedule import (
     cancel_booking,
     event_page,
     format_when,
+    CANCEL_CHOICES,
     guest_bookings,
+    guest_cancelled_bookings,
     host_page,
     open_choices,
+    resolve_cancel_reason,
     save_host,
     saved_booking,
 )
@@ -334,18 +337,59 @@ async def save_host_page(request: Request, slug: str, session: Session = Depends
     return RedirectResponse(f"/host/{page.slug}?saved=1", status_code=303)
 
 
-@app.post("/host/{slug}/bookings/{booking_id}/cancel")
-def host_cancel(request: Request, slug: str, booking_id: int, session: Session = Depends(get_db)):
+@app.get("/host/{slug}/bookings/{booking_id}/cancel")
+def host_cancel_page(request: Request, slug: str, booking_id: int, session: Session = Depends(get_db)):
     gate = _host_gate(request, session, slug)
     if gate is not None:
         return gate
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    if booking.cancelled:
+        return RedirectResponse(f"/host/{slug}", status_code=303)
+    return _cancel_form(
+        request,
+        action=f"/host/{slug}/bookings/{booking_id}/cancel",
+        back_url=f"/host/{slug}",
+        title=f"{booking.title} with {booking.guest_name}",
+        when=booking.host_when,
+    )
+
+
+@app.post("/host/{slug}/bookings/{booking_id}/cancel")
+def host_cancel(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    reason: str = Form(default=""),
+    custom_reason: str = Form(default=""),
+    session: Session = Depends(get_db),
+):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
     try:
-        cancel_booking(session, booking_id, host_slug=slug)
+        cancel_booking(
+            session,
+            booking_id,
+            host_slug=slug,
+            reason=resolve_cancel_reason(reason, custom_reason),
+        )
     except FormError as exc:
-        page = host_page(session, slug)
-        if page is None:
-            raise HTTPException(status_code=404, detail="No host for that link.") from exc
-        return _host_response(request, page, False, exc.message, status_code=400)
+        return _cancel_form(
+            request,
+            action=f"/host/{slug}/bookings/{booking_id}/cancel",
+            back_url=f"/host/{slug}",
+            title=f"{booking.title} with {booking.guest_name}",
+            when=booking.host_when,
+            error=exc.message,
+            choice=reason,
+            custom_reason=custom_reason,
+            status_code=400,
+        )
     return RedirectResponse(f"/host/{slug}", status_code=303)
 
 
@@ -467,22 +511,65 @@ def guest_booking_list(request: Request, session: Session = Depends(get_db)):
     return TEMPLATES.TemplateResponse(
         request,
         "guest_bookings.html",
-        {"guest": guest, "bookings": guest_bookings(session, guest), "error": None},
+        {
+            "guest": guest,
+            "bookings": guest_bookings(session, guest),
+            "cancelled": guest_cancelled_bookings(session, guest),
+            "error": None,
+        },
+    )
+
+
+@app.get("/guest/bookings/{booking_id}/cancel")
+def guest_cancel_page(request: Request, booking_id: int, session: Session = Depends(get_db)):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/guest/login?next=/guest/bookings", status_code=303)
+    booking = _guest_booking(session, guest, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    if booking.cancelled:
+        return RedirectResponse("/guest/bookings", status_code=303)
+    return _cancel_form(
+        request,
+        action=f"/guest/bookings/{booking_id}/cancel",
+        back_url="/guest/bookings",
+        title=f"{booking.title} with {booking.host_name}",
+        when=booking.guest_when,
     )
 
 
 @app.post("/guest/bookings/{booking_id}/cancel")
-def guest_cancel(request: Request, booking_id: int, session: Session = Depends(get_db)):
+def guest_cancel(
+    request: Request,
+    booking_id: int,
+    reason: str = Form(default=""),
+    custom_reason: str = Form(default=""),
+    session: Session = Depends(get_db),
+):
     guest = _guest(request, session)
     if guest is None:
         return RedirectResponse("/guest/login?next=/guest/bookings", status_code=303)
+    booking = _guest_booking(session, guest, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
     try:
-        cancel_booking(session, booking_id, guest=guest)
+        cancel_booking(
+            session,
+            booking_id,
+            guest=guest,
+            reason=resolve_cancel_reason(reason, custom_reason),
+        )
     except FormError as exc:
-        return TEMPLATES.TemplateResponse(
+        return _cancel_form(
             request,
-            "guest_bookings.html",
-            {"guest": guest, "bookings": guest_bookings(session, guest), "error": exc.message},
+            action=f"/guest/bookings/{booking_id}/cancel",
+            back_url="/guest/bookings",
+            title=f"{booking.title} with {booking.host_name}",
+            when=booking.guest_when,
+            error=exc.message,
+            choice=reason,
+            custom_reason=custom_reason,
             status_code=400,
         )
     return RedirectResponse("/guest/bookings", status_code=303)
@@ -506,8 +593,8 @@ def booked_page(request: Request, slug: str, booking_id: int, session: Session =
     )
 
 
-@app.post("/book/{slug}/booked/{booking_id}/cancel")
-def guest_cancel_from_confirmation(
+@app.get("/book/{slug}/booked/{booking_id}/cancel")
+def guest_cancel_from_confirmation_page(
     request: Request,
     slug: str,
     booking_id: int,
@@ -519,11 +606,95 @@ def guest_cancel_from_confirmation(
     booking = saved_booking(session, slug, booking_id)
     if booking is None:
         raise HTTPException(status_code=404, detail="No booking for that link.")
+    if booking.cancelled:
+        return RedirectResponse(f"/book/{slug}/booked/{booking_id}", status_code=303)
+    if not (booking.guest_id == guest.id or booking.guest_email.lower() == guest.email.lower()):
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _cancel_form(
+        request,
+        action=f"/book/{slug}/booked/{booking_id}/cancel",
+        back_url=f"/book/{slug}/booked/{booking_id}",
+        title=f"{booking.title} with {booking.host_name}",
+        when=booking.guest_when,
+    )
+
+
+@app.post("/book/{slug}/booked/{booking_id}/cancel")
+def guest_cancel_from_confirmation(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    reason: str = Form(default=""),
+    custom_reason: str = Form(default=""),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/guest/login", status_code=303)
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
     try:
-        cancel_booking(session, booking_id, guest=guest)
+        cancel_booking(
+            session,
+            booking_id,
+            guest=guest,
+            reason=resolve_cancel_reason(reason, custom_reason),
+        )
     except FormError as exc:
-        raise HTTPException(status_code=400, detail=exc.message) from exc
+        return _cancel_form(
+            request,
+            action=f"/book/{slug}/booked/{booking_id}/cancel",
+            back_url=f"/book/{slug}/booked/{booking_id}",
+            title=f"{booking.title} with {booking.host_name}",
+            when=booking.guest_when,
+            error=exc.message,
+            choice=reason,
+            custom_reason=custom_reason,
+            status_code=400,
+        )
     return RedirectResponse(f"/book/{slug}/booked/{booking_id}", status_code=303)
+
+
+def _guest_booking(session: Session, guest, booking_id: int):
+    booking = session.get(Booking, booking_id)
+    if booking is None:
+        return None
+    item = saved_booking(session, booking.event_type.owner.slug, booking_id)
+    if item is None:
+        return None
+    if item.guest_id == guest.id or item.guest_email.lower() == guest.email.lower():
+        return item
+    return None
+
+
+def _cancel_form(
+    request: Request,
+    *,
+    action: str,
+    back_url: str,
+    title: str,
+    when: str,
+    error: str | None = None,
+    choice: str = "",
+    custom_reason: str = "",
+    status_code: int = 200,
+):
+    return TEMPLATES.TemplateResponse(
+        request,
+        "cancel.html",
+        {
+            "action": action,
+            "back_url": back_url,
+            "title": title,
+            "when": when,
+            "choices": CANCEL_CHOICES,
+            "error": error,
+            "choice": choice,
+            "custom_reason": custom_reason,
+        },
+        status_code=status_code,
+    )
 
 
 def _details(
@@ -642,6 +813,7 @@ def _draft_page(current: HostPage, form) -> HostPage:
         duration_minutes=duration,
         days=tuple(_day_hours(form)),
         upcoming=current.upcoming,
+        cancelled=current.cancelled,
     )
 
 

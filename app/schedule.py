@@ -17,6 +17,12 @@ from app.slots import AvailabilityRule, BusyInterval, available_slots
 
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+\Z")
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+CANCEL_CHOICES = (
+    ("conflict", "Schedule conflict"),
+    ("unneeded", "No longer needed"),
+    ("reschedule", "Need to reschedule"),
+)
+_CANCEL_LABELS = dict(CANCEL_CHOICES)
 
 
 class UnknownHost(Exception):
@@ -66,6 +72,8 @@ class HostBooking:
     when: str
     guest_timezone: str
     calendar_url: str
+    cancel_reason: str = ""
+    cancelled_by: str = ""
 
 
 @dataclass(frozen=True)
@@ -77,6 +85,7 @@ class HostPage:
     duration_minutes: int
     days: tuple[DayHours, ...]
     upcoming: tuple[HostBooking, ...]
+    cancelled: tuple[HostBooking, ...]
 
 
 @dataclass(frozen=True)
@@ -95,6 +104,8 @@ class SavedBooking:
     cancelled: bool
     guest_id: int | None
     calendar_url: str
+    cancel_reason: str
+    cancelled_by: str
 
 
 def event_page(session: Session, slug: str) -> EventPage | None:
@@ -225,6 +236,8 @@ def saved_booking(session: Session, slug: str, booking_id: int) -> SavedBooking 
         host_when=format_when(booking.start_utc, user.timezone),
         cancelled=booking.cancelled,
         guest_id=booking.guest_id,
+        cancel_reason=booking.cancel_reason or "",
+        cancelled_by=booking.cancelled_by or "",
         calendar_url=google_calendar_url(
             title=f"{event.title} with {user.name}",
             start=booking.start_utc,
@@ -240,6 +253,7 @@ def cancel_booking(
     *,
     host_slug: str | None = None,
     guest: Guest | None = None,
+    reason: str = "",
 ) -> Booking:
     """Cancel a meeting. The time is free again because cancelled rows are ignored."""
 
@@ -253,20 +267,56 @@ def cancel_booking(
         raise FormError("That meeting belongs to another guest.")
     if host_slug is None and guest is None:
         raise FormError("Sign in to cancel this meeting.")
+    cleaned = " ".join(reason.split())
+    if not cleaned:
+        raise FormError("Choose a reason for cancelling.")
+    if len(cleaned) > 300:
+        raise FormError("Keep the reason under 300 characters.")
     booking.cancelled = True
+    booking.cancel_reason = cleaned
+    booking.cancelled_by = "host" if host_slug is not None else "guest"
     session.commit()
     return booking
 
 
+def resolve_cancel_reason(choice: str, custom_reason: str) -> str:
+    if choice in _CANCEL_LABELS:
+        return _CANCEL_LABELS[choice]
+    if choice == "custom":
+        cleaned = " ".join(custom_reason.split())
+        if not cleaned:
+            raise FormError("Enter a custom reason.")
+        if len(cleaned) > 300:
+            raise FormError("Keep the reason under 300 characters.")
+        return cleaned
+    raise FormError("Choose a reason for cancelling.")
+
+
 def guest_bookings(session: Session, guest: Guest) -> list[SavedBooking]:
-    bookings = session.scalars(
-        select(Booking)
-        .where(
-            Booking.cancelled.is_(False),
-            (Booking.guest_id == guest.id) | (Booking.guest_email == guest.email),
-        )
-        .order_by(Booking.start_utc)
-    ).all()
+    return _guest_saved(session, guest, cancelled=False)
+
+
+def guest_cancelled_bookings(session: Session, guest: Guest, now: datetime | None = None) -> list[SavedBooking]:
+    return _guest_saved(session, guest, cancelled=True, now=now)
+
+
+def _guest_saved(
+    session: Session,
+    guest: Guest,
+    *,
+    cancelled: bool,
+    now: datetime | None = None,
+) -> list[SavedBooking]:
+    filters = [
+        Booking.cancelled.is_(cancelled),
+        (Booking.guest_id == guest.id) | (Booking.guest_email == guest.email),
+    ]
+    if cancelled:
+        moment = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
+        filters.append(Booking.start_utc >= moment)
+        filters.append(Booking.cancel_reason.is_not(None))
+        filters.append(Booking.cancel_reason != "")
+    bookings = session.scalars(select(Booking).where(*filters).order_by(Booking.start_utc)).all()
     saved: list[SavedBooking] = []
     for booking in bookings:
         item = saved_booking(session, booking.event_type.owner.slug, booking.id)
@@ -286,7 +336,13 @@ def host_page(session: Session, slug: str, now: datetime | None = None) -> HostP
     if loaded is None:
         return None
     user, event, windows = loaded
-    return _host_page(user, event, windows, _upcoming(session, event, user.timezone, now))
+    return _host_page(
+        user,
+        event,
+        windows,
+        _upcoming(session, event, user.timezone, now),
+        _cancelled(session, event, user.timezone, now),
+    )
 
 
 def save_host(
@@ -367,6 +423,7 @@ def _host_page(
     event: EventType,
     windows: list[WeeklyWindow],
     upcoming: tuple[HostBooking, ...],
+    cancelled: tuple[HostBooking, ...],
 ) -> HostPage:
     by_day: dict[int, list[WeeklyWindow]] = {weekday: [] for weekday in range(7)}
     for window in windows:
@@ -388,6 +445,7 @@ def _host_page(
         duration_minutes=event.duration_minutes,
         days=tuple(days),
         upcoming=upcoming,
+        cancelled=cancelled,
     )
 
 
@@ -420,6 +478,39 @@ def _upcoming(
                 end=booking.end_utc,
                 details=f"Meeting with {booking.guest_name} ({booking.guest_email}).",
             ),
+        )
+        for booking in bookings
+    )
+
+
+def _cancelled(
+    session: Session,
+    event: EventType,
+    host_zone: str,
+    now: datetime | None,
+) -> tuple[HostBooking, ...]:
+    moment = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
+    bookings = session.scalars(
+        select(Booking)
+        .where(
+            Booking.event_type_id == event.id,
+            Booking.start_utc >= moment,
+            Booking.cancelled.is_(True),
+            Booking.cancel_reason.is_not(None),
+            Booking.cancel_reason != "",
+        )
+        .order_by(Booking.start_utc)
+    ).all()
+    return tuple(
+        HostBooking(
+            id=booking.id,
+            guest_name=booking.guest_name,
+            guest_email=booking.guest_email,
+            when=format_when(booking.start_utc, host_zone),
+            guest_timezone=booking.guest_timezone,
+            calendar_url="",
+            cancel_reason=booking.cancel_reason or "",
+            cancelled_by=booking.cancelled_by or "",
         )
         for booking in bookings
     )

@@ -78,5 +78,7 @@ class Booking(Base):
     start_utc: Mapped[datetime] = mapped_column(UtcDateTime)
     end_utc: Mapped[datetime] = mapped_column(UtcDateTime)
     cancelled: Mapped[bool] = mapped_column(default=False)
+    cancel_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    cancelled_by: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
     event_type: Mapped[EventType] = relationship(back_populates="bookings")

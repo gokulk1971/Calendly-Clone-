@@ -81,13 +81,25 @@ def test_host_cancel_makes_the_slot_available_again(tmp_path, monkeypatch) -> No
         dashboard = client.get("/host/alex")
         booking_id = re.search(r"/host/alex/bookings/(\d+)/cancel", dashboard.text)
         assert booking_id is not None
-        cancelled = client.post(
+        missing_reason = client.post(
             f"/host/alex/bookings/{booking_id.group(1)}/cancel",
             follow_redirects=False,
         )
+        assert missing_reason.status_code == 400
+        assert "Choose a reason for cancelling." in missing_reason.text
+
+        cancelled = client.post(
+            f"/host/alex/bookings/{booking_id.group(1)}/cancel",
+            data={"reason": "conflict"},
+            follow_redirects=False,
+        )
         assert cancelled.status_code == 303
+        dashboard = client.get("/host/alex")
+        assert "Cancelled by host. Reason: Schedule conflict" in dashboard.text
 
         _login_guest(client)
+        guest_list = client.get("/guest/bookings")
+        assert "Cancelled by host. Reason: Schedule conflict" in guest_list.text
         open_again = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
         assert start in _slot_starts(open_again.text)
 
@@ -115,10 +127,17 @@ def test_guest_can_cancel_their_own_meeting(tmp_path, monkeypatch) -> None:
 
         cancelled = client.post(
             f"/guest/bookings/{booking_id.group(1)}/cancel",
+            data={"reason": "custom", "custom_reason": "Feeling unwell"},
             follow_redirects=True,
         )
         assert cancelled.status_code == 200
         assert "You have no upcoming bookings." in cancelled.text
+        assert "Cancelled by guest. Reason: Feeling unwell" in cancelled.text
+
+        _login_host(client)
+        dashboard = client.get("/host/alex")
+        assert "Cancelled by guest. Reason: Feeling unwell" in dashboard.text
+        _login_guest(client)
 
         open_again = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
         assert start in _slot_starts(open_again.text)

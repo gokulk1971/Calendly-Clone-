@@ -99,11 +99,16 @@ def _upgrade_existing_database(engine: Engine) -> None:
         booking_columns = _columns(connection, "bookings")
         if "cancelled" not in booking_columns or "guest_id" not in booking_columns:
             _rebuild_bookings(connection)
+            booking_columns = _columns(connection, "bookings")
         else:
             connection.exec_driver_sql(
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_booking_active_slot "
                 "ON bookings (event_type_id, start_utc) WHERE cancelled = 0"
             )
+        if "cancel_reason" not in booking_columns:
+            connection.exec_driver_sql("ALTER TABLE bookings ADD COLUMN cancel_reason VARCHAR(300)")
+        if "cancelled_by" not in booking_columns:
+            connection.exec_driver_sql("ALTER TABLE bookings ADD COLUMN cancelled_by VARCHAR(20)")
 
 
 def _columns(connection, table: str) -> set[str]:
@@ -127,6 +132,8 @@ def _rebuild_bookings(connection) -> None:
             start_utc DATETIME NOT NULL,
             end_utc DATETIME NOT NULL,
             cancelled BOOLEAN NOT NULL DEFAULT 0,
+            cancel_reason VARCHAR(300),
+            cancelled_by VARCHAR(20),
             FOREIGN KEY(event_type_id) REFERENCES event_types (id),
             FOREIGN KEY(guest_id) REFERENCES guests (id)
         )
@@ -136,10 +143,10 @@ def _rebuild_bookings(connection) -> None:
         """
         INSERT INTO bookings_new (
             id, event_type_id, guest_id, guest_name, guest_email,
-            guest_timezone, start_utc, end_utc, cancelled
+            guest_timezone, start_utc, end_utc, cancelled, cancel_reason, cancelled_by
         )
         SELECT id, event_type_id, NULL, guest_name, guest_email,
-               guest_timezone, start_utc, end_utc, 0
+               guest_timezone, start_utc, end_utc, 0, NULL, NULL
         FROM bookings
         """
     )
