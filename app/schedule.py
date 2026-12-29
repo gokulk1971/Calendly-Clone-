@@ -49,6 +49,34 @@ class SlotChoice:
 
 
 @dataclass(frozen=True)
+class DayHours:
+    weekday: int
+    label: str
+    open: bool
+    start: str
+    end: str
+
+
+@dataclass(frozen=True)
+class HostBooking:
+    guest_name: str
+    guest_email: str
+    when: str
+    guest_timezone: str
+
+
+@dataclass(frozen=True)
+class HostPage:
+    slug: str
+    name: str
+    timezone: str
+    title: str
+    duration_minutes: int
+    days: tuple[DayHours, ...]
+    upcoming: tuple[HostBooking, ...]
+
+
+@dataclass(frozen=True)
 class SavedBooking:
     id: int
     slug: str
@@ -191,6 +219,68 @@ def saved_booking(session: Session, slug: str, booking_id: int) -> SavedBooking 
     )
 
 
+def host_page(session: Session, slug: str, now: datetime | None = None) -> HostPage | None:
+    loaded = _load(session, slug)
+    if loaded is None:
+        return None
+    user, event, windows = loaded
+    return _host_page(user, event, windows, _upcoming(session, event, user.timezone, now))
+
+
+def save_host(
+    session: Session,
+    slug: str,
+    *,
+    name: str,
+    timezone_name: str,
+    title: str,
+    duration_minutes: int,
+    days: list[DayHours] | tuple[DayHours, ...],
+) -> HostPage:
+    """Replace the host profile and weekly hours. One window per open day."""
+
+    loaded = _load(session, slug)
+    if loaded is None:
+        raise UnknownHost(slug)
+
+    cleaned_name = _clean_label(name, "Enter the host name.", 120)
+    cleaned_title = _clean_label(title, "Enter a meeting title.", 160)
+    if duration_minutes not in (15, 30, 60):
+        raise FormError("Choose a 15, 30, or 60 minute meeting.")
+    try:
+        ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError as exc:
+        raise FormError("Choose a valid time zone.") from exc
+
+    parsed: list[tuple[int, int, int]] = []
+    for day in days:
+        if not day.open:
+            continue
+        start_minute = _parse_hhmm(day.start, day.label)
+        end_minute = _parse_hhmm(day.end, day.label)
+        if end_minute <= start_minute:
+            raise FormError(f"{day.label} must end after it starts.")
+        parsed.append((day.weekday, start_minute, end_minute))
+
+    user, event, windows = loaded
+    user.name = cleaned_name
+    user.timezone = timezone_name
+    event.title = cleaned_title
+    event.duration_minutes = duration_minutes
+    for window in windows:
+        session.delete(window)
+    session.flush()
+    event.windows = [
+        WeeklyWindow(weekday=weekday, start_minute=start_minute, end_minute=end_minute)
+        for weekday, start_minute, end_minute in parsed
+    ]
+    session.commit()
+    saved = host_page(session, slug)
+    if saved is None:
+        raise UnknownHost(slug)
+    return saved
+
+
 def format_when(instant: datetime, zone_name: str) -> str:
     local = instant.astimezone(ZoneInfo(zone_name))
     clock = _format_clock(local)
@@ -208,6 +298,83 @@ def _load(session: Session, slug: str) -> tuple[User, EventType, list[WeeklyWind
         session.scalars(select(WeeklyWindow).where(WeeklyWindow.event_type_id == event.id)).all()
     )
     return user, event, windows
+
+
+def _host_page(
+    user: User,
+    event: EventType,
+    windows: list[WeeklyWindow],
+    upcoming: tuple[HostBooking, ...],
+) -> HostPage:
+    by_day: dict[int, list[WeeklyWindow]] = {weekday: [] for weekday in range(7)}
+    for window in windows:
+        by_day.setdefault(window.weekday, []).append(window)
+    days: list[DayHours] = []
+    for weekday, label in enumerate(_WEEKDAYS):
+        group = by_day.get(weekday, [])
+        if not group:
+            days.append(DayHours(weekday, label, False, "09:00", "17:00"))
+            continue
+        start = min(item.start_minute for item in group)
+        end = max(item.end_minute for item in group)
+        days.append(DayHours(weekday, label, True, _hhmm(start), _hhmm(end)))
+    return HostPage(
+        slug=user.slug,
+        name=user.name,
+        timezone=user.timezone,
+        title=event.title,
+        duration_minutes=event.duration_minutes,
+        days=tuple(days),
+        upcoming=upcoming,
+    )
+
+
+def _upcoming(
+    session: Session,
+    event: EventType,
+    host_zone: str,
+    now: datetime | None,
+) -> tuple[HostBooking, ...]:
+    moment = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
+    bookings = session.scalars(
+        select(Booking)
+        .where(Booking.event_type_id == event.id, Booking.start_utc >= moment)
+        .order_by(Booking.start_utc)
+    ).all()
+    return tuple(
+        HostBooking(
+            guest_name=booking.guest_name,
+            guest_email=booking.guest_email,
+            when=format_when(booking.start_utc, host_zone),
+            guest_timezone=booking.guest_timezone,
+        )
+        for booking in bookings
+    )
+
+
+def _hhmm(minute: int) -> str:
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+def _parse_hhmm(value: str, label: str) -> int:
+    parts = value.split(":")
+    if len(parts) != 2:
+        raise FormError(f"Enter a start and end for {label}.")
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+    except ValueError as exc:
+        raise FormError(f"Enter a start and end for {label}.") from exc
+    if hour not in range(24) or minute not in range(60):
+        raise FormError(f"Enter a start and end for {label}.")
+    return hour * 60 + minute
+
+
+def _clean_label(value: str, message: str, limit: int) -> str:
+    cleaned = " ".join(value.split())
+    if not cleaned or len(cleaned) > limit:
+        raise FormError(message)
+    return cleaned
 
 
 def _rules(windows: list[WeeklyWindow]) -> list[AvailabilityRule]:

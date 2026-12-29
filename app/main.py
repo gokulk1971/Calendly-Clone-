@@ -15,13 +15,17 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db, init_db
 from app.schedule import (
+    DayHours,
     FormError,
+    HostPage,
     SlotUnavailable,
     UnknownHost,
     book_slot,
     event_page,
     format_when,
+    host_page,
     open_choices,
+    save_host,
     saved_booking,
 )
 from app.seed import SEED_SLUG
@@ -189,6 +193,45 @@ def create_booking(
     return RedirectResponse(f"/book/{slug}/booked/{booking.id}", status_code=303)
 
 
+@app.get("/host/{slug}")
+def host_dashboard(
+    request: Request,
+    slug: str,
+    saved: str | None = Query(default=None),
+    session: Session = Depends(get_db),
+):
+    page = host_page(session, slug)
+    if page is None:
+        raise HTTPException(status_code=404, detail="No host for that link.")
+    return _host_response(request, page, saved == "1", None)
+
+
+@app.post("/host/{slug}")
+async def save_host_page(request: Request, slug: str, session: Session = Depends(get_db)):
+    current = host_page(session, slug)
+    if current is None:
+        raise HTTPException(status_code=404, detail="No host for that link.")
+
+    form = await request.form()
+    try:
+        page = save_host(
+            session,
+            slug,
+            name=str(form.get("host_name") or ""),
+            timezone_name=str(form.get("host_timezone") or ""),
+            title=str(form.get("title") or ""),
+            duration_minutes=_duration_or_error(form.get("duration_minutes")),
+            days=_day_hours(form),
+        )
+    except FormError as exc:
+        draft = _draft_page(current, form)
+        return _host_response(request, draft, False, exc.message, status_code=400)
+    except UnknownHost as exc:
+        raise HTTPException(status_code=404, detail="No host for that link.") from exc
+
+    return RedirectResponse(f"/host/{page.slug}?saved=1", status_code=303)
+
+
 @app.get("/book/{slug}/booked/{booking_id}")
 def booked_page(request: Request, slug: str, booking_id: int, session: Session = Depends(get_db)):
     booking = saved_booking(session, slug, booking_id)
@@ -227,6 +270,60 @@ def _details(
             "back_url": _book_link(page.slug, None, tz),
         },
         status_code=status_code,
+    )
+
+
+def _host_response(request, page: HostPage, saved: bool, error: str | None, status_code: int = 200):
+    return TEMPLATES.TemplateResponse(
+        request,
+        "host.html",
+        {
+            "page": page,
+            "zones": _zone_options(page.timezone),
+            "public_url": str(request.base_url).rstrip("/") + f"/book/{page.slug}",
+            "saved": saved,
+            "error": error,
+        },
+        status_code=status_code,
+    )
+
+
+def _duration_or_error(raw) -> int:
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as exc:
+        raise FormError("Choose a 15, 30, or 60 minute meeting.") from exc
+
+
+def _day_hours(form) -> list[DayHours]:
+    labels = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+    days: list[DayHours] = []
+    for weekday, label in enumerate(labels):
+        days.append(
+            DayHours(
+                weekday=weekday,
+                label=label,
+                open=form.get(f"open_{weekday}") == "on",
+                start=str(form.get(f"start_{weekday}") or ""),
+                end=str(form.get(f"end_{weekday}") or ""),
+            )
+        )
+    return days
+
+
+def _draft_page(current: HostPage, form) -> HostPage:
+    try:
+        duration = int(form.get("duration_minutes"))
+    except (TypeError, ValueError):
+        duration = current.duration_minutes
+    return HostPage(
+        slug=current.slug,
+        name=str(form.get("host_name") or ""),
+        timezone=str(form.get("host_timezone") or current.timezone),
+        title=str(form.get("title") or ""),
+        duration_minutes=duration,
+        days=tuple(_day_hours(form)),
+        upcoming=current.upcoming,
     )
 
 
