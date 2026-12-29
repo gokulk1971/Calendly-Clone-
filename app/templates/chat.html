@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}Chat · {{ room.title }}{% endblock %}
+{% block body %}
+<article class="mx-auto flex max-w-lg flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200" style="min-height: 32rem;">
+  <div class="border-b border-stone-200 px-6 py-5">
+    <p class="text-sm text-stone-500">Chat with {{ room.other_name }}</p>
+    <h1 class="mt-1 text-2xl font-semibold tracking-tight">{{ room.title }}</h1>
+    <p class="mt-1 text-sm text-stone-600">{{ room.when }}</p>
+    <p id="chat-status" class="mt-3 rounded-lg bg-stone-50 px-4 py-3 text-sm text-stone-700" role="status">{{ room.status_message }}</p>
+    {% if error %}
+    <p class="mt-3 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">{{ error }}</p>
+    {% endif %}
+  </div>
+
+  <div id="chat-log" class="flex-1 space-y-3 overflow-y-auto px-6 py-5" style="max-height: 22rem;">
+    {% if room.messages %}
+      {% for message in room.messages %}
+      <div class="flex {% if message.mine %}justify-end{% else %}justify-start{% endif %}" data-message-id="{{ message.id }}">
+        <div class="max-w-[85%] rounded-2xl px-3 py-2 text-sm {% if message.mine %}bg-stone-900 text-white{% else %}bg-stone-100 text-stone-900{% endif %}">
+          <p class="text-xs {% if message.mine %}text-stone-300{% else %}text-stone-500{% endif %}">{{ message.sender_name }} · {{ message.when }}</p>
+          <p class="mt-1 whitespace-pre-wrap">{{ message.body }}</p>
+        </div>
+      </div>
+      {% endfor %}
+    {% else %}
+      <p id="chat-empty" class="text-sm text-stone-500">No messages yet.</p>
+    {% endif %}
+  </div>
+
+  <div class="border-t border-stone-200 px-6 py-4">
+    {% if room.can_send %}
+    <form id="chat-form" method="post" action="{{ room.send_url }}" class="flex flex-col gap-2 sm:flex-row">
+      <label class="sr-only" for="chat-body">Message</label>
+      <input id="chat-body" name="body" maxlength="1000" required placeholder="Write a message" class="min-w-0 flex-1 rounded-lg border border-stone-300 px-3 py-2 text-sm">
+      <button type="submit" class="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white">Send</button>
+    </form>
+    {% endif %}
+    <p class="mt-3 text-sm">
+      <a class="text-stone-600 underline" href="{{ room.back_url }}">Back</a>
+    </p>
+  </div>
+</article>
+<script>
+  const log = document.getElementById("chat-log");
+  const status = document.getElementById("chat-status");
+  const form = document.getElementById("chat-form");
+  const pollUrl = {{ room.poll_url | tojson }};
+  let lastId = {{ room.messages[-1].id if room.messages else 0 }};
+
+  function scrollChat() {
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function addMessage(message) {
+    const empty = document.getElementById("chat-empty");
+    if (empty) empty.remove();
+    if (log.querySelector('[data-message-id="' + message.id + '"]')) return;
+    const row = document.createElement("div");
+    row.className = "flex " + (message.mine ? "justify-end" : "justify-start");
+    row.dataset.messageId = String(message.id);
+    const bubble = document.createElement("div");
+    bubble.className = "max-w-[85%] rounded-2xl px-3 py-2 text-sm " + (message.mine ? "bg-stone-900 text-white" : "bg-stone-100 text-stone-900");
+    const meta = document.createElement("p");
+    meta.className = "text-xs " + (message.mine ? "text-stone-300" : "text-stone-500");
+    meta.textContent = message.sender_name + " · " + message.when;
+    const body = document.createElement("p");
+    body.className = "mt-1 whitespace-pre-wrap";
+    body.textContent = message.body;
+    bubble.append(meta, body);
+    row.append(bubble);
+    log.append(row);
+    lastId = Math.max(lastId, message.id);
+  }
+
+  async function pollChat() {
+    try {
+      const response = await fetch(pollUrl + "?after=" + lastId, { headers: { "Accept": "application/json" } });
+      if (!response.ok) return;
+      const data = await response.json();
+      status.textContent = data.status_message;
+      for (const message of data.messages) addMessage(message);
+      if (!data.can_send && form) form.remove();
+      scrollChat();
+    } catch (error) {
+      return;
+    }
+  }
+
+  if (form) {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const input = document.getElementById("chat-body");
+      const body = input.value;
+      const response = await fetch(form.action, {
+        method: "POST",
+        headers: { "Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ body }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        status.textContent = data.error || "Could not send that message.";
+        return;
+      }
+      input.value = "";
+      addMessage(data.message);
+      scrollChat();
+    });
+  }
+
+  scrollChat();
+  setInterval(pollChat, 2000);
+</script>
+{% endblock %}

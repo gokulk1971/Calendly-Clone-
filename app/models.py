@@ -85,3 +85,16 @@ class Booking(Base):
     meeting_link: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     event_type: Mapped[EventType] = relationship(back_populates="bookings")
+    messages: Mapped[list["ChatMessage"]] = relationship(back_populates="booking")
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    booking_id: Mapped[int] = mapped_column(ForeignKey("bookings.id"), index=True)
+    sender_role: Mapped[str] = mapped_column(String(20))
+    body: Mapped[str] = mapped_column(String(1000))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+    booking: Mapped[Booking] = relationship(back_populates="messages")

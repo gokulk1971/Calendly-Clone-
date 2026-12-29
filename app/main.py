@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pathlib import Path
 from sqlalchemy import select
@@ -16,6 +16,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import clear_session, read_session, safe_next, set_session, verify_password, hash_password
+from app.chat import (
+    chat_room,
+    list_messages,
+    load_booking_for_chat,
+    message_payload,
+    send_message,
+)
 from app.db import get_db, init_db, session_factory
 from app.models import Booking, Guest, User
 from app.schedule import (
@@ -455,6 +462,69 @@ def host_save_link(
     return RedirectResponse(f"/host/{slug}", status_code=303)
 
 
+@app.get("/host/{slug}/bookings/{booking_id}/chat")
+def host_chat_page(request: Request, slug: str, booking_id: int, session: Session = Depends(get_db)):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    booking = load_booking_for_chat(session, booking_id, host_slug=slug)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _chat_response(
+        request,
+        session,
+        booking,
+        role="host",
+        back_url=f"/host/{slug}",
+        send_url=f"/host/{slug}/bookings/{booking_id}/chat",
+        poll_url=f"/host/{slug}/bookings/{booking_id}/chat/messages",
+    )
+
+
+@app.get("/host/{slug}/bookings/{booking_id}/chat/messages")
+def host_chat_messages(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    after: int = Query(default=0),
+    session: Session = Depends(get_db),
+):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return JSONResponse({"error": "Sign in as the host."}, status_code=401)
+    booking = load_booking_for_chat(session, booking_id, host_slug=slug)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _chat_poll(session, booking, role="host", after=after)
+
+
+@app.post("/host/{slug}/bookings/{booking_id}/chat")
+def host_chat_send(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    body: str = Form(default=""),
+    session: Session = Depends(get_db),
+):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    booking = load_booking_for_chat(session, booking_id, host_slug=slug)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _chat_send(
+        request,
+        session,
+        booking,
+        role="host",
+        body=body,
+        back_url=f"/host/{slug}",
+        send_url=f"/host/{slug}/bookings/{booking_id}/chat",
+        poll_url=f"/host/{slug}/bookings/{booking_id}/chat/messages",
+        chat_url=f"/host/{slug}/bookings/{booking_id}/chat",
+    )
+
+
 @app.get("/host/{slug}/bookings/{booking_id}/calendar")
 def host_calendar_page(request: Request, slug: str, booking_id: int, session: Session = Depends(get_db)):
     gate = _host_gate(request, session, slug)
@@ -754,6 +824,70 @@ def guest_cancel(
     return RedirectResponse("/client/bookings", status_code=303)
 
 
+@app.get("/client/bookings/{booking_id}/chat")
+def client_chat_page(request: Request, booking_id: int, session: Session = Depends(get_db)):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse(
+            f"/client/login?{urlencode({'next': f'/client/bookings/{booking_id}/chat'})}",
+            status_code=303,
+        )
+    booking = load_booking_for_chat(session, booking_id, guest=guest)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _chat_response(
+        request,
+        session,
+        booking,
+        role="client",
+        back_url="/client/bookings",
+        send_url=f"/client/bookings/{booking_id}/chat",
+        poll_url=f"/client/bookings/{booking_id}/chat/messages",
+    )
+
+
+@app.get("/client/bookings/{booking_id}/chat/messages")
+def client_chat_messages(
+    request: Request,
+    booking_id: int,
+    after: int = Query(default=0),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return JSONResponse({"error": "Sign in as the client."}, status_code=401)
+    booking = load_booking_for_chat(session, booking_id, guest=guest)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _chat_poll(session, booking, role="client", after=after)
+
+
+@app.post("/client/bookings/{booking_id}/chat")
+def client_chat_send(
+    request: Request,
+    booking_id: int,
+    body: str = Form(default=""),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login?next=/client/bookings", status_code=303)
+    booking = load_booking_for_chat(session, booking_id, guest=guest)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _chat_send(
+        request,
+        session,
+        booking,
+        role="client",
+        body=body,
+        back_url="/client/bookings",
+        send_url=f"/client/bookings/{booking_id}/chat",
+        poll_url=f"/client/bookings/{booking_id}/chat/messages",
+        chat_url=f"/client/bookings/{booking_id}/chat",
+    )
+
+
 @app.get("/client/bookings/{booking_id}/calendar")
 def client_calendar_page(request: Request, booking_id: int, session: Session = Depends(get_db)):
     guest = _guest(request, session)
@@ -954,6 +1088,85 @@ def guest_cancel_from_confirmation(
     return RedirectResponse(f"/book/{slug}/booked/{booking_id}", status_code=303)
 
 
+@app.get("/book/{slug}/booked/{booking_id}/chat")
+def client_chat_from_confirmation(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login", status_code=303)
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    if not (booking.guest_id == guest.id or booking.guest_email.lower() == guest.email.lower()):
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    loaded = load_booking_for_chat(session, booking_id, guest=guest)
+    if loaded is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _chat_response(
+        request,
+        session,
+        loaded,
+        role="client",
+        back_url=f"/book/{slug}/booked/{booking_id}",
+        send_url=f"/book/{slug}/booked/{booking_id}/chat",
+        poll_url=f"/book/{slug}/booked/{booking_id}/chat/messages",
+    )
+
+
+@app.get("/book/{slug}/booked/{booking_id}/chat/messages")
+def client_chat_messages_from_confirmation(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    after: int = Query(default=0),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return JSONResponse({"error": "Sign in as the client."}, status_code=401)
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None or not (booking.guest_id == guest.id or booking.guest_email.lower() == guest.email.lower()):
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    loaded = load_booking_for_chat(session, booking_id, guest=guest)
+    if loaded is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _chat_poll(session, loaded, role="client", after=after)
+
+
+@app.post("/book/{slug}/booked/{booking_id}/chat")
+def client_chat_send_from_confirmation(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    body: str = Form(default=""),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login", status_code=303)
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    loaded = load_booking_for_chat(session, booking_id, guest=guest)
+    if loaded is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    return _chat_send(
+        request,
+        session,
+        loaded,
+        role="client",
+        body=body,
+        back_url=f"/book/{slug}/booked/{booking_id}",
+        send_url=f"/book/{slug}/booked/{booking_id}/chat",
+        poll_url=f"/book/{slug}/booked/{booking_id}/chat/messages",
+        chat_url=f"/book/{slug}/booked/{booking_id}/chat",
+    )
+
+
 @app.get("/book/{slug}/booked/{booking_id}/calendar")
 def client_calendar_from_confirmation(
     request: Request,
@@ -1095,6 +1308,83 @@ def legacy_guest_paths(request: Request, path: str = ""):
         target = f"{target}?{request.url.query}"
     status = 307 if request.method == "POST" else 303
     return RedirectResponse(target, status_code=status)
+
+
+def _wants_json(request: Request) -> bool:
+    return "application/json" in request.headers.get("accept", "")
+
+
+def _chat_response(request, session, booking, *, role: str, back_url: str, send_url: str, poll_url: str, error: str | None = None, status_code: int = 200):
+    room = chat_room(
+        session,
+        booking,
+        role=role,
+        back_url=back_url,
+        send_url=send_url,
+        poll_url=poll_url,
+    )
+    return TEMPLATES.TemplateResponse(
+        request,
+        "chat.html",
+        {"room": room, "error": error},
+        status_code=status_code,
+    )
+
+
+def _chat_poll(session, booking, *, role: str, after: int):
+    room = chat_room(
+        session,
+        booking,
+        role=role,
+        back_url="",
+        send_url="",
+        poll_url="",
+    )
+    zone = room.zone
+    messages = list_messages(session, booking, role=role, zone_name=zone, after_id=after)
+    return JSONResponse(
+        {
+            "status": room.status,
+            "status_message": room.status_message,
+            "can_send": room.can_send,
+            "messages": [message_payload(line) for line in messages],
+        }
+    )
+
+
+def _chat_send(
+    request: Request,
+    session,
+    booking,
+    *,
+    role: str,
+    body: str,
+    back_url: str,
+    send_url: str,
+    poll_url: str,
+    chat_url: str,
+):
+    try:
+        message = send_message(session, booking, role=role, body=body)
+    except FormError as exc:
+        if _wants_json(request):
+            return JSONResponse({"error": exc.message}, status_code=400)
+        return _chat_response(
+            request,
+            session,
+            booking,
+            role=role,
+            back_url=back_url,
+            send_url=send_url,
+            poll_url=poll_url,
+            error=exc.message,
+            status_code=400,
+        )
+    zone = booking.event_type.owner.timezone if role == "host" else booking.guest_timezone
+    line = list_messages(session, booking, role=role, zone_name=zone, after_id=message.id - 1)[0]
+    if _wants_json(request):
+        return JSONResponse({"message": message_payload(line)})
+    return RedirectResponse(chat_url, status_code=303)
 
 
 def _guest_booking(session: Session, guest, booking_id: int):

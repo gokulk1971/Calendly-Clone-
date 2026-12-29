@@ -83,6 +83,8 @@ class HostBooking:
     location: str = ""
     location_label: str = ""
     meeting_link: str = ""
+    chat_status: str = "early"
+    chat_open: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,6 +120,8 @@ class SavedBooking:
     location: str
     location_label: str
     meeting_link: str
+    chat_status: str
+    chat_open: bool
 
 
 def event_page(session: Session, slug: str) -> EventPage | None:
@@ -235,7 +239,7 @@ def book_slot(
     return booking
 
 
-def saved_booking(session: Session, slug: str, booking_id: int) -> SavedBooking | None:
+def saved_booking(session: Session, slug: str, booking_id: int, now: datetime | None = None) -> SavedBooking | None:
     booking = session.get(Booking, booking_id)
     if booking is None:
         return None
@@ -243,6 +247,9 @@ def saved_booking(session: Session, slug: str, booking_id: int) -> SavedBooking 
     user = event.owner
     if user.slug != slug:
         return None
+    from app.chat import chat_status
+
+    status = chat_status(booking, now)
     return SavedBooking(
         id=booking.id,
         slug=user.slug,
@@ -262,6 +269,8 @@ def saved_booking(session: Session, slug: str, booking_id: int) -> SavedBooking 
         location=booking.location or "",
         location_label=_location_label(booking.location),
         meeting_link=booking.meeting_link or "",
+        chat_status=status,
+        chat_open=status == "open",
         calendar_url=google_calendar_url(
             title=f"{event.title} with {user.name}",
             start=booking.start_utc,
@@ -349,8 +358,8 @@ def resolve_cancel_reason(choice: str, custom_reason: str) -> str:
     raise FormError("Choose a reason for cancelling.")
 
 
-def guest_bookings(session: Session, guest: Guest) -> list[SavedBooking]:
-    return _guest_saved(session, guest, cancelled=False)
+def guest_bookings(session: Session, guest: Guest, now: datetime | None = None) -> list[SavedBooking]:
+    return _guest_saved(session, guest, cancelled=False, now=now)
 
 
 def guest_cancelled_bookings(session: Session, guest: Guest, now: datetime | None = None) -> list[SavedBooking]:
@@ -376,7 +385,7 @@ def _guest_saved(
     bookings = session.scalars(select(Booking).where(*filters).order_by(Booking.start_utc)).all()
     saved: list[SavedBooking] = []
     for booking in bookings:
-        item = saved_booking(session, booking.event_type.owner.slug, booking.id)
+        item = saved_booking(session, booking.event_type.owner.slug, booking.id, now=now)
         if item is not None:
             saved.append(item)
     return saved
@@ -513,11 +522,13 @@ def _upcoming(
         select(Booking)
         .where(
             Booking.event_type_id == event.id,
-            Booking.start_utc >= moment,
+            Booking.end_utc > moment,
             Booking.cancelled.is_(False),
         )
         .order_by(Booking.start_utc)
     ).all()
+    from app.chat import chat_status
+
     return tuple(
         HostBooking(
             id=booking.id,
@@ -538,6 +549,8 @@ def _upcoming(
             location=booking.location or "",
             location_label=_location_label(booking.location),
             meeting_link=booking.meeting_link or "",
+            chat_status=chat_status(booking, moment),
+            chat_open=chat_status(booking, moment) == "open",
         )
         for booking in bookings
     )
