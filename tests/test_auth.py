@@ -105,6 +105,11 @@ def test_guest_can_cancel_their_own_meeting(tmp_path, monkeypatch) -> None:
         day, start = _book(client)
         listing = client.get("/guest/bookings")
         assert "Sam Patel" in listing.text
+        assert 'href="/book/alex">Book a meeting</a>' in listing.text
+        assert 'href="/guest/bookings">Your bookings</a>' not in listing.text
+        assert "Add to Google Calendar" in listing.text
+        assert "accounts.google.com/ServiceLogin" in listing.text
+        assert "calendar.google.com%2Fcalendar%2Frender" in listing.text
         booking_id = re.search(r"/guest/bookings/(\d+)/cancel", listing.text)
         assert booking_id is not None
 

@@ -67,6 +67,9 @@ def test_host_sees_an_empty_list_then_the_booking(tmp_path, monkeypatch) -> None
         assert empty.status_code == 200
         assert "No upcoming bookings." in empty.text
         assert "/book/alex" in empty.text
+        assert "Alex Rivera" in empty.text
+        assert 'href="/host/alex">Host</a>' not in empty.text
+        assert 'href="/host/alex">Alex Rivera</a>' not in empty.text
 
         day = _future_weekday(3)
         guest = client.post(
@@ -94,8 +97,13 @@ def test_host_sees_an_empty_list_then_the_booking(tmp_path, monkeypatch) -> None
         )
         assert host.status_code == 303
         dashboard = client.get("/host/alex")
+        home = client.get("/")
+        assert 'href="/host/alex">Alex Rivera</a>' in home.text
         assert "Sam Patel" in dashboard.text
         assert "sam@example.com" in dashboard.text
+        assert "Add to Google Calendar" in dashboard.text
+        assert "accounts.google.com/ServiceLogin" in dashboard.text
+        assert "calendar.google.com%2Fcalendar%2Frender" in dashboard.text
         assert "No upcoming bookings." not in dashboard.text
 
 

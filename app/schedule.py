@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
+from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
@@ -64,6 +65,7 @@ class HostBooking:
     guest_email: str
     when: str
     guest_timezone: str
+    calendar_url: str
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,7 @@ class SavedBooking:
     host_when: str
     cancelled: bool
     guest_id: int | None
+    calendar_url: str
 
 
 def event_page(session: Session, slug: str) -> EventPage | None:
@@ -222,6 +225,12 @@ def saved_booking(session: Session, slug: str, booking_id: int) -> SavedBooking 
         host_when=format_when(booking.start_utc, user.timezone),
         cancelled=booking.cancelled,
         guest_id=booking.guest_id,
+        calendar_url=google_calendar_url(
+            title=f"{event.title} with {user.name}",
+            start=booking.start_utc,
+            end=booking.end_utc,
+            details=f"Meeting with {user.name}.",
+        ),
     )
 
 
@@ -405,9 +414,35 @@ def _upcoming(
             guest_email=booking.guest_email,
             when=format_when(booking.start_utc, host_zone),
             guest_timezone=booking.guest_timezone,
+            calendar_url=google_calendar_url(
+                title=f"{event.title} with {booking.guest_name}",
+                start=booking.start_utc,
+                end=booking.end_utc,
+                details=f"Meeting with {booking.guest_name} ({booking.guest_email}).",
+            ),
         )
         for booking in bookings
     )
+
+
+def google_calendar_url(*, title: str, start: datetime, end: datetime, details: str) -> str:
+    """Open Google Calendar through sign-in so the event details survive login.
+
+    A bare calendar link loses every parameter after the first when Google
+    sends a signed-out visitor to the login page. Encoding the whole event
+    URL as the login continue target keeps the title and time.
+    """
+
+    start_utc = start.astimezone(timezone.utc)
+    end_utc = end.astimezone(timezone.utc)
+    dates = f"{start_utc.strftime('%Y%m%dT%H%M%SZ')}/{end_utc.strftime('%Y%m%dT%H%M%SZ')}"
+    calendar_query = urlencode(
+        {"action": "TEMPLATE", "text": title, "dates": dates, "details": details},
+        quote_via=quote,
+    )
+    calendar_url = f"https://calendar.google.com/calendar/render?{calendar_query}"
+    login_query = urlencode({"service": "cl", "continue": calendar_url}, quote_via=quote)
+    return f"https://accounts.google.com/ServiceLogin?{login_query}"
 
 
 def _hhmm(minute: int) -> str:

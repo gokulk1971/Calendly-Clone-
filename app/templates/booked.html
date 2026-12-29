@@ -26,6 +26,12 @@
     </div>
   </dl>
 
+  {% if not booking.cancelled %}
+  <p class="mt-6">
+    <a href="{{ booking.calendar_url }}" target="_blank" rel="noopener noreferrer" class="inline-block rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white">Add to Google Calendar</a>
+  </p>
+  {% endif %}
+
   {% if can_cancel %}
   <form method="post" action="/book/{{ booking.slug }}/booked/{{ booking.id }}/cancel" class="mt-6">
     <button type="submit" class="rounded-lg border border-stone-300 px-4 py-2 text-sm font-medium">Cancel meeting</button>

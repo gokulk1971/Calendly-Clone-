@@ -39,7 +39,15 @@ from app.seed import GUEST_EMAIL, GUEST_PASSWORD, HOST_EMAIL, HOST_PASSWORD, SEE
 def _nav_context(request: Request) -> dict:
     session = session_factory()()
     try:
-        return {"nav_guest": _guest(request, session), "nav_host": _host(request, session)}
+        path = request.url.path.rstrip("/") or "/"
+        parts = path.split("/")
+        return {
+            "nav_guest": _guest(request, session),
+            "nav_host": _host(request, session),
+            "nav_book_url": f"/book/{SEED_SLUG}",
+            "nav_on_booking_page": len(parts) == 3 and parts[1] == "book" and bool(parts[2]),
+            "nav_on_host_page": len(parts) == 3 and parts[1] == "host" and parts[2] not in {"", "login"},
+        }
     finally:
         session.close()
 

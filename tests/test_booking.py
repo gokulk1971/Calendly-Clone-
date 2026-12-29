@@ -46,6 +46,8 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     assert page.status_code == 200
     assert "30-minute meeting" in page.text
     assert "9:00 AM" in page.text
+    assert 'href="/guest/bookings">Your bookings</a>' in page.text
+    assert 'href="/book/alex">Book a meeting</a>' not in page.text
 
     start = _slot_starts(page.text)[0]
     details = client.get("/book/alex/details", params={"start": start, "tz": "America/New_York"})
@@ -65,6 +67,9 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     assert confirmation.status_code == 200
     assert "You're booked" in confirmation.text
     assert "Sam Patel" in confirmation.text
+    assert "Add to Google Calendar" in confirmation.text
+    assert "accounts.google.com/ServiceLogin" in confirmation.text
+    assert "calendar.google.com%2Fcalendar%2Frender" in confirmation.text
 
     again = client.post(
         "/book/alex",
@@ -115,6 +120,8 @@ def test_home_page_does_not_open_the_booking_page(tmp_path, monkeypatch) -> None
         assert home.status_code == 200
         assert "TimeKnot" in home.text
         assert "Pick a time without the back and forth." in home.text
+        assert "Sign up for free" in home.text
+        assert 'href="/guest/register"' in home.text
         assert "9:00 AM" not in home.text
 
 
