@@ -29,14 +29,21 @@ from app.schedule import (
     event_page,
     format_when,
     CANCEL_CHOICES,
+    DEFAULT_DURATION,
+    DEFAULT_LOCATION,
+    DURATION_CHOICES,
+    LOCATION_CHOICES,
     guest_bookings,
     guest_cancelled_bookings,
     host_calendar_url,
     host_page,
     open_choices,
+    parse_duration,
+    parse_location,
     reschedule_booking,
     resolve_cancel_reason,
     save_host,
+    save_meeting_link,
     saved_booking,
 )
 from app.seed import GUEST_EMAIL, GUEST_PASSWORD, HOST_EMAIL, HOST_PASSWORD, SEED_SLUG
@@ -102,6 +109,8 @@ def book_page(
     slug: str,
     date_value: str | None = Query(default=None, alias="date"),
     tz: str | None = Query(default=None),
+    duration: str | None = Query(default=None),
+    location: str | None = Query(default=None),
     session: Session = Depends(get_db),
 ):
     page = event_page(session, slug)
@@ -116,7 +125,12 @@ def book_page(
     zone = _zone_or_400(tz, fallback=page.host_zone)
     guest_date = _date_or_400(date_value, zone)
     today = datetime.now(zone).date()
-    choices = open_choices(session, slug, guest_date, str(zone))
+    try:
+        minutes = parse_duration(duration or DEFAULT_DURATION)
+        place = parse_location(location or DEFAULT_LOCATION)
+    except FormError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
+    choices = open_choices(session, slug, guest_date, str(zone), duration_minutes=minutes)
     return TEMPLATES.TemplateResponse(
         request,
         "book.html",
@@ -128,9 +142,13 @@ def book_page(
             "today": today.isoformat(),
             "tz": str(zone),
             "zones": _zone_options(str(zone)),
+            "duration": minutes,
+            "durations": DURATION_CHOICES,
+            "location": place,
+            "locations": LOCATION_CHOICES,
             "slots": choices,
-            "prev_url": _book_link(slug, guest_date - timedelta(days=1), str(zone)) if guest_date > today else None,
-            "next_url": _book_link(slug, guest_date + timedelta(days=1), str(zone)),
+            "prev_url": _book_link(slug, guest_date - timedelta(days=1), str(zone), minutes, place) if guest_date > today else None,
+            "next_url": _book_link(slug, guest_date + timedelta(days=1), str(zone), minutes, place),
         },
     )
 
@@ -141,6 +159,8 @@ def details_page(
     slug: str,
     start: str = Query(),
     tz: str = Query(),
+    duration: str | None = Query(default=None),
+    location: str | None = Query(default=None),
     session: Session = Depends(get_db),
 ):
     page = event_page(session, slug)
@@ -148,16 +168,23 @@ def details_page(
         raise HTTPException(status_code=404, detail="No scheduling page for that link.")
     guest = _guest(request, session)
     if guest is None:
-        nxt = f"/book/{slug}/details?{urlencode({'start': start, 'tz': tz})}"
+        nxt = f"/book/{slug}/details?{urlencode({'start': start, 'tz': tz, 'duration': duration or DEFAULT_DURATION, 'location': location or DEFAULT_LOCATION})}"
         return RedirectResponse(f"/client/login?{urlencode({'next': nxt})}", status_code=303)
     try:
         start_at = _parse_start(start)
         zone = ZoneInfo(tz)
+        minutes = parse_duration(duration or DEFAULT_DURATION)
+        place = parse_location(location or DEFAULT_LOCATION)
     except (FormError, ZoneInfoNotFoundError) as exc:
         message = exc.message if isinstance(exc, FormError) else "Choose a valid time zone."
-        return _details(request, page, guest, start, tz, None, None, message, 400, show_form=False)
+        return _details(
+            request, page, guest, start, tz, None, None, message, 400, show_form=False,
+            duration=DEFAULT_DURATION, location=DEFAULT_LOCATION,
+        )
 
-    choices = open_choices(session, slug, start_at.astimezone(zone).date(), str(zone))
+    choices = open_choices(
+        session, slug, start_at.astimezone(zone).date(), str(zone), duration_minutes=minutes
+    )
     still_open = any(choice.start == start_at.isoformat() for choice in choices or [])
     error = None if still_open else "That time is no longer available."
     return _details(
@@ -171,6 +198,8 @@ def details_page(
         error,
         200 if still_open else 409,
         show_form=still_open,
+        duration=minutes,
+        location=place,
     )
 
 
@@ -180,6 +209,8 @@ def create_booking(
     slug: str,
     guest_timezone: str = Form(),
     start: str = Form(),
+    duration: str = Form(default=str(DEFAULT_DURATION)),
+    location: str = Form(default=DEFAULT_LOCATION),
     session: Session = Depends(get_db),
 ):
     page = event_page(session, slug)
@@ -192,10 +223,13 @@ def create_booking(
     try:
         start_at = _parse_start(start)
         zone = ZoneInfo(guest_timezone)
+        minutes = parse_duration(duration)
+        place = parse_location(location)
     except (FormError, ZoneInfoNotFoundError) as exc:
         message = exc.message if isinstance(exc, FormError) else "Choose a valid time zone."
         return _details(
-            request, page, guest, start, guest_timezone, None, None, message, 400, show_form=False
+            request, page, guest, start, guest_timezone, None, None, message, 400, show_form=False,
+            duration=DEFAULT_DURATION, location=DEFAULT_LOCATION,
         )
 
     guest_when = format_when(start_at, str(zone))
@@ -207,6 +241,8 @@ def create_booking(
             guest=guest,
             guest_timezone=str(zone),
             start=start_at,
+            duration_minutes=minutes,
+            location=place,
         )
     except FormError as exc:
         return _details(
@@ -220,6 +256,8 @@ def create_booking(
             exc.message,
             400,
             show_form=True,
+            duration=minutes,
+            location=place,
         )
     except (SlotUnavailable, UnknownHost):
         return _details(
@@ -233,6 +271,8 @@ def create_booking(
             "That time is no longer available.",
             409,
             show_form=False,
+            duration=minutes,
+            location=place,
         )
 
     return RedirectResponse(f"/book/{slug}/booked/{booking.id}", status_code=303)
@@ -327,7 +367,6 @@ async def save_host_page(request: Request, slug: str, session: Session = Depends
             name=str(form.get("host_name") or ""),
             timezone_name=str(form.get("host_timezone") or ""),
             title=str(form.get("title") or ""),
-            duration_minutes=_duration_or_error(form.get("duration_minutes")),
             days=_day_hours(form),
         )
     except FormError as exc:
@@ -392,6 +431,27 @@ def host_cancel(
             custom_reason=custom_reason,
             status_code=400,
         )
+    return RedirectResponse(f"/host/{slug}", status_code=303)
+
+
+@app.post("/host/{slug}/bookings/{booking_id}/link")
+def host_save_link(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    meeting_link: str = Form(default=""),
+    session: Session = Depends(get_db),
+):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    try:
+        save_meeting_link(session, booking_id, host_slug=slug, link=meeting_link)
+    except FormError as exc:
+        page = host_page(session, slug)
+        if page is None:
+            raise HTTPException(status_code=404, detail="No host for that link.") from exc
+        return _host_response(request, page, False, exc.message, status_code=400)
     return RedirectResponse(f"/host/{slug}", status_code=303)
 
 
@@ -1096,6 +1156,7 @@ def _reschedule_page(
         chosen,
         str(zone),
         ignore_booking_id=booking.id,
+        duration_minutes=booking.duration_minutes,
     )
     params_base = {"tz": str(zone)}
     prev_url = None
@@ -1165,6 +1226,7 @@ def _reschedule_confirm(
         start_at.astimezone(zone).date(),
         str(zone),
         ignore_booking_id=booking.id,
+        duration_minutes=booking.duration_minutes,
     )
     still_open = any(choice.start == start_at.isoformat() for choice in choices or [])
     page_error = error
@@ -1230,6 +1292,8 @@ def _details(
     status_code,
     *,
     show_form: bool,
+    duration: int = DEFAULT_DURATION,
+    location: str = DEFAULT_LOCATION,
 ):
     return TEMPLATES.TemplateResponse(
         request,
@@ -1243,7 +1307,10 @@ def _details(
             "host_when": host_when,
             "error": error,
             "show_form": show_form,
-            "back_url": _book_link(page.slug, None, tz),
+            "duration": duration,
+            "location": location,
+            "location_label": dict(LOCATION_CHOICES).get(location, location),
+            "back_url": _book_link(page.slug, None, tz, duration, location),
         },
         status_code=status_code,
     )
@@ -1298,13 +1365,6 @@ def _sessions_conflict(request: Request) -> bool:
     return read_session(request, "host") is not None and read_session(request, "guest") is not None
 
 
-def _duration_or_error(raw) -> int:
-    try:
-        return int(raw)
-    except (TypeError, ValueError) as exc:
-        raise FormError("Choose a 15, 30, or 60 minute meeting.") from exc
-
-
 def _day_hours(form) -> list[DayHours]:
     labels = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
     days: list[DayHours] = []
@@ -1322,24 +1382,26 @@ def _day_hours(form) -> list[DayHours]:
 
 
 def _draft_page(current: HostPage, form) -> HostPage:
-    try:
-        duration = int(form.get("duration_minutes"))
-    except (TypeError, ValueError):
-        duration = current.duration_minutes
     return HostPage(
         slug=current.slug,
         name=str(form.get("host_name") or ""),
         timezone=str(form.get("host_timezone") or current.timezone),
         title=str(form.get("title") or ""),
-        duration_minutes=duration,
+        duration_minutes=current.duration_minutes,
         days=tuple(_day_hours(form)),
         upcoming=current.upcoming,
         cancelled=current.cancelled,
     )
 
 
-def _book_link(slug: str, guest_date: date | None, tz: str) -> str:
-    params = {"tz": tz}
+def _book_link(
+    slug: str,
+    guest_date: date | None,
+    tz: str,
+    duration: int = DEFAULT_DURATION,
+    location: str = DEFAULT_LOCATION,
+) -> str:
+    params = {"tz": tz, "duration": str(duration), "location": location}
     if guest_date is not None:
         params["date"] = guest_date.isoformat()
     return f"/book/{slug}?{urlencode(params)}"

@@ -27,6 +27,26 @@
       <dt class="text-stone-500">Client</dt>
       <dd class="font-medium">{{ booking.guest_name }} · {{ booking.guest_email }}</dd>
     </div>
+    <div>
+      <dt class="text-stone-500">Length</dt>
+      <dd class="font-medium">{{ booking.duration_minutes }} min</dd>
+    </div>
+    {% if booking.location_label %}
+    <div>
+      <dt class="text-stone-500">Where</dt>
+      <dd class="font-medium">{{ booking.location_label }}</dd>
+    </div>
+    {% endif %}
+    {% if not booking.cancelled %}
+    <div>
+      <dt class="text-stone-500">Meeting link</dt>
+      {% if booking.meeting_link %}
+      <dd class="font-medium"><a class="underline" href="{{ booking.meeting_link }}" target="_blank" rel="noopener noreferrer">{{ booking.meeting_link }}</a></dd>
+      {% else %}
+      <dd class="font-medium">Waiting for the host to add the {{ booking.location_label or "meeting" }} link.</dd>
+      {% endif %}
+    </div>
+    {% endif %}
   </dl>
 
   {% if not booking.cancelled %}

@@ -80,5 +80,8 @@ class Booking(Base):
     cancelled: Mapped[bool] = mapped_column(default=False)
     cancel_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
     cancelled_by: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    duration_minutes: Mapped[int | None] = mapped_column(nullable=True)
+    location: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    meeting_link: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     event_type: Mapped[EventType] = relationship(back_populates="bookings")

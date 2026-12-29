@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ page.title }} · {{ page.host_name }}{% endblock %}
 {% block body %}
-<article class="overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-stone-200 md:grid md:grid-cols-[18rem_1fr]">
+<article class="overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-stone-200 md:grid md:grid-cols-[16rem_1fr]">
   <header class="bg-stone-900 px-6 py-8 text-stone-100">
     <p class="text-sm text-stone-300">{{ page.host_name }}</p>
     <h1 class="mt-2 text-2xl font-semibold tracking-tight">{{ page.title }}</h1>
-    <p class="mt-4 text-sm text-stone-300">{{ page.duration_minutes }} min</p>
+    <p class="mt-4 text-sm text-stone-300">{{ duration }} min · {% for value, label in locations %}{% if value == location %}{{ label }}{% endif %}{% endfor %}</p>
     <p class="mt-6 text-xs uppercase tracking-wide text-stone-400">Host hours · {{ page.host_zone }}</p>
     <ul class="mt-2 space-y-1 text-sm">
       {% for hour in page.hours %}
@@ -18,20 +18,36 @@
     <h2 class="text-lg font-semibold">{{ date_heading }}</h2>
     <p class="mt-1 text-sm text-stone-500">Times shown in {{ tz }}</p>
 
-    <form method="get" action="/book/{{ page.slug }}" class="mt-5 flex flex-col gap-3 sm:flex-row sm:items-end">
+    <form method="get" action="/book/{{ page.slug }}" class="mt-5 grid gap-3 sm:grid-cols-2">
       <label class="block text-sm font-medium">
         Date
-        <input type="date" name="date" value="{{ guest_date }}" min="{{ today }}" required class="mt-1 block rounded-lg border border-stone-300 px-3 py-2">
+        <input type="date" name="date" value="{{ guest_date }}" min="{{ today }}" required class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
       </label>
       <label class="block text-sm font-medium">
         Time zone
-        <select name="tz" class="mt-1 block rounded-lg border border-stone-300 px-3 py-2">
+        <select name="tz" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
           {% for zone in zones %}
           <option value="{{ zone }}" {% if zone == tz %}selected{% endif %}>{{ zone }}</option>
           {% endfor %}
         </select>
       </label>
-      <button type="submit" class="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white">Show times</button>
+      <label class="block text-sm font-medium">
+        Length
+        <select name="duration" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+          {% for minutes in durations %}
+          <option value="{{ minutes }}" {% if minutes == duration %}selected{% endif %}>{{ minutes }} min</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="block text-sm font-medium">
+        Where
+        <select name="location" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+          {% for value, label in locations %}
+          <option value="{{ value }}" {% if value == location %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button type="submit" class="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white sm:col-span-2">Show times</button>
     </form>
 
     <div class="mt-4 flex gap-4 text-sm">
@@ -45,7 +61,7 @@
     <ul class="mt-6 grid max-h-[28rem] gap-2 overflow-y-auto pr-1">
       {% for slot in slots %}
       <li>
-        <a href="/book/{{ page.slug }}/details?start={{ slot.start | urlencode }}&amp;tz={{ tz | urlencode }}" class="block rounded-lg border border-stone-300 px-4 py-3 text-center font-medium hover:border-stone-900 hover:bg-stone-50">
+        <a href="/book/{{ page.slug }}/details?start={{ slot.start | urlencode }}&amp;tz={{ tz | urlencode }}&amp;duration={{ duration }}&amp;location={{ location }}" class="block rounded-lg border border-stone-300 px-4 py-3 text-center font-medium hover:border-stone-900 hover:bg-stone-50">
           {{ slot.label }}
         </a>
       </li>

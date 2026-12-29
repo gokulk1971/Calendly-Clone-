@@ -207,6 +207,47 @@ def test_host_can_reschedule_a_meeting(tmp_path, monkeypatch) -> None:
         assert format_when(datetime.fromisoformat(new_start), "America/New_York") in listing.text
 
 
+def test_host_sends_the_meeting_link_the_client_asked_for(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        _login_guest(client)
+        day = _thursday()
+        page = client.get(
+            "/book/alex",
+            params={"date": day, "tz": "America/New_York", "duration": "60", "location": "meet"},
+        )
+        start = _slot_starts(page.text)[0]
+        booked = client.post(
+            "/book/alex",
+            data={
+                "guest_timezone": "America/New_York",
+                "start": start,
+                "duration": "60",
+                "location": "meet",
+            },
+            follow_redirects=True,
+        )
+        assert "Google Meet" in booked.text
+        assert "Waiting for the host to add the Google Meet link." in booked.text
+
+        _login_host(client)
+        dashboard = client.get("/host/alex")
+        booking_id = re.search(r"/host/alex/bookings/(\d+)/link", dashboard.text)
+        assert booking_id is not None
+        assert "60 min" in dashboard.text
+        assert "Google Meet" in dashboard.text
+        sent = client.post(
+            f"/host/alex/bookings/{booking_id.group(1)}/link",
+            data={"meeting_link": "https://meet.google.com/abc-defg-hij"},
+            follow_redirects=True,
+        )
+        assert "https://meet.google.com/abc-defg-hij" in sent.text
+
+        _login_guest(client)
+        listing = client.get("/client/bookings")
+        assert "https://meet.google.com/abc-defg-hij" in listing.text
+        assert "Waiting for the host" not in listing.text
+
+
 def test_host_and_client_calendar_pages_are_separate(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
         _login_guest(client)

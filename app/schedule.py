@@ -23,6 +23,11 @@ CANCEL_CHOICES = (
     ("reschedule", "Need to reschedule"),
 )
 _CANCEL_LABELS = dict(CANCEL_CHOICES)
+DURATION_CHOICES = (15, 30, 60)
+LOCATION_CHOICES = (("zoom", "Zoom"), ("meet", "Google Meet"))
+_LOCATION_LABELS = dict(LOCATION_CHOICES)
+DEFAULT_DURATION = 30
+DEFAULT_LOCATION = "zoom"
 
 
 class UnknownHost(Exception):
@@ -74,6 +79,10 @@ class HostBooking:
     calendar_url: str
     cancel_reason: str = ""
     cancelled_by: str = ""
+    duration_minutes: int = 30
+    location: str = ""
+    location_label: str = ""
+    meeting_link: str = ""
 
 
 @dataclass(frozen=True)
@@ -106,6 +115,9 @@ class SavedBooking:
     calendar_url: str
     cancel_reason: str
     cancelled_by: str
+    location: str
+    location_label: str
+    meeting_link: str
 
 
 def event_page(session: Session, slug: str) -> EventPage | None:
@@ -134,14 +146,16 @@ def open_choices(
     guest_zone: str,
     now: datetime | None = None,
     ignore_booking_id: int | None = None,
+    duration_minutes: int | None = None,
 ) -> list[SlotChoice] | None:
     loaded = _load(session, slug)
     if loaded is None:
         return None
     user, event, windows = loaded
+    minutes = duration_minutes if duration_minutes is not None else DEFAULT_DURATION
     slots = available_slots(
         rules=_rules(windows),
-        duration_minutes=event.duration_minutes,
+        duration_minutes=minutes,
         guest_date=guest_date,
         host_zone=user.timezone,
         guest_zone=guest_zone,
@@ -167,6 +181,8 @@ def book_slot(
     guest: Guest,
     guest_timezone: str,
     start: datetime,
+    duration_minutes: int = DEFAULT_DURATION,
+    location: str = DEFAULT_LOCATION,
     now: datetime | None = None,
 ) -> Booking:
     loaded = _load(session, slug)
@@ -180,12 +196,14 @@ def book_slot(
     except ZoneInfoNotFoundError as exc:
         raise FormError("Choose a valid time zone.") from exc
 
+    minutes = parse_duration(duration_minutes)
+    place = parse_location(location)
     user, event, windows = loaded
     start_utc = start.astimezone(timezone.utc).replace(microsecond=0)
     guest_date = start_utc.astimezone(guest_zone).date()
     open_slots = available_slots(
         rules=_rules(windows),
-        duration_minutes=event.duration_minutes,
+        duration_minutes=minutes,
         guest_date=guest_date,
         host_zone=user.timezone,
         guest_zone=guest_zone,
@@ -203,8 +221,10 @@ def book_slot(
         guest_email=email,
         guest_timezone=str(guest_zone),
         start_utc=start_utc,
-        end_utc=start_utc + timedelta(minutes=event.duration_minutes),
+        end_utc=start_utc + timedelta(minutes=minutes),
         cancelled=False,
+        duration_minutes=minutes,
+        location=place,
     )
     session.add(booking)
     try:
@@ -229,7 +249,7 @@ def saved_booking(session: Session, slug: str, booking_id: int) -> SavedBooking 
         host_name=user.name,
         host_zone=user.timezone,
         title=event.title,
-        duration_minutes=event.duration_minutes,
+        duration_minutes=_booking_duration(booking),
         guest_name=booking.guest_name,
         guest_email=booking.guest_email,
         guest_timezone=booking.guest_timezone,
@@ -239,11 +259,14 @@ def saved_booking(session: Session, slug: str, booking_id: int) -> SavedBooking 
         guest_id=booking.guest_id,
         cancel_reason=booking.cancel_reason or "",
         cancelled_by=_cancelled_by_label(booking.cancelled_by),
+        location=booking.location or "",
+        location_label=_location_label(booking.location),
+        meeting_link=booking.meeting_link or "",
         calendar_url=google_calendar_url(
             title=f"{event.title} with {user.name}",
             start=booking.start_utc,
             end=booking.end_utc,
-            details=f"Meeting with {user.name}.",
+            details=_calendar_details(f"Meeting with {user.name}.", booking),
         ),
     )
 
@@ -276,6 +299,39 @@ def cancel_booking(
     booking.cancelled = True
     booking.cancel_reason = cleaned
     booking.cancelled_by = "host" if host_slug is not None else "client"
+    session.commit()
+    return booking
+
+
+def parse_duration(raw) -> int:
+    try:
+        minutes = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise FormError("Choose a 15, 30, or 60 minute meeting.") from exc
+    if minutes not in DURATION_CHOICES:
+        raise FormError("Choose a 15, 30, or 60 minute meeting.")
+    return minutes
+
+
+def parse_location(raw) -> str:
+    value = str(raw or "").strip().lower()
+    if value not in _LOCATION_LABELS:
+        raise FormError("Choose Zoom or Google Meet.")
+    return value
+
+
+def save_meeting_link(session: Session, booking_id: int, *, host_slug: str, link: str) -> Booking:
+    booking = session.get(Booking, booking_id)
+    if booking is None or booking.cancelled:
+        raise FormError("That meeting cannot take a link.")
+    if booking.event_type.owner.slug != host_slug:
+        raise FormError("That meeting is not on this host's calendar.")
+    cleaned = link.strip()
+    if not cleaned.startswith("https://") and not cleaned.startswith("http://"):
+        raise FormError("Enter a full meeting link starting with https://")
+    if len(cleaned) > 500:
+        raise FormError("Keep the link under 500 characters.")
+    booking.meeting_link = cleaned
     session.commit()
     return booking
 
@@ -353,7 +409,6 @@ def save_host(
     name: str,
     timezone_name: str,
     title: str,
-    duration_minutes: int,
     days: list[DayHours] | tuple[DayHours, ...],
 ) -> HostPage:
     """Replace the host profile and weekly hours. One window per open day."""
@@ -364,8 +419,6 @@ def save_host(
 
     cleaned_name = _clean_label(name, "Enter the host name.", 120)
     cleaned_title = _clean_label(title, "Enter a meeting title.", 160)
-    if duration_minutes not in (15, 30, 60):
-        raise FormError("Choose a 15, 30, or 60 minute meeting.")
     try:
         ZoneInfo(timezone_name)
     except ZoneInfoNotFoundError as exc:
@@ -385,7 +438,6 @@ def save_host(
     user.name = cleaned_name
     user.timezone = timezone_name
     event.title = cleaned_title
-    event.duration_minutes = duration_minutes
     for window in windows:
         session.delete(window)
     session.flush()
@@ -477,8 +529,15 @@ def _upcoming(
                 title=f"{event.title} with {booking.guest_name}",
                 start=booking.start_utc,
                 end=booking.end_utc,
-                details=f"Meeting with {booking.guest_name} ({booking.guest_email}).",
+                details=_calendar_details(
+                    f"Meeting with {booking.guest_name} ({booking.guest_email}).",
+                    booking,
+                ),
             ),
+            duration_minutes=_booking_duration(booking),
+            location=booking.location or "",
+            location_label=_location_label(booking.location),
+            meeting_link=booking.meeting_link or "",
         )
         for booking in bookings
     )
@@ -552,9 +611,10 @@ def reschedule_booking(
     )
     start_utc = start.astimezone(timezone.utc).replace(microsecond=0)
     guest_date = start_utc.astimezone(guest_zone).date()
+    minutes = _booking_duration(booking)
     open_slots = available_slots(
         rules=_rules(windows),
-        duration_minutes=event.duration_minutes,
+        duration_minutes=minutes,
         guest_date=guest_date,
         host_zone=user.timezone,
         guest_zone=guest_zone,
@@ -566,7 +626,7 @@ def reschedule_booking(
         raise SlotUnavailable()
 
     booking.start_utc = start_utc
-    booking.end_utc = start_utc + timedelta(minutes=event.duration_minutes)
+    booking.end_utc = start_utc + timedelta(minutes=minutes)
     if guest_timezone:
         booking.guest_timezone = str(guest_zone)
     try:
@@ -618,6 +678,28 @@ def _cancelled_by_label(value: str | None) -> str:
     if value == "guest":
         return "client"
     return value or ""
+
+
+def _booking_duration(booking: Booking) -> int:
+    if booking.duration_minutes in DURATION_CHOICES:
+        return booking.duration_minutes
+    return booking.event_type.duration_minutes or DEFAULT_DURATION
+
+
+def _location_label(value: str | None) -> str:
+    if not value:
+        return ""
+    return _LOCATION_LABELS.get(value, value)
+
+
+def _calendar_details(base: str, booking: Booking) -> str:
+    parts = [base]
+    label = _location_label(booking.location)
+    if label:
+        parts.append(label)
+    if booking.meeting_link:
+        parts.append(booking.meeting_link)
+    return " ".join(parts)
 
 
 def _hhmm(minute: int) -> str:

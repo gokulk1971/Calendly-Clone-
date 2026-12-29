@@ -109,6 +109,12 @@ def _upgrade_existing_database(engine: Engine) -> None:
             connection.exec_driver_sql("ALTER TABLE bookings ADD COLUMN cancel_reason VARCHAR(300)")
         if "cancelled_by" not in booking_columns:
             connection.exec_driver_sql("ALTER TABLE bookings ADD COLUMN cancelled_by VARCHAR(20)")
+        if "duration_minutes" not in booking_columns:
+            connection.exec_driver_sql("ALTER TABLE bookings ADD COLUMN duration_minutes INTEGER")
+        if "location" not in booking_columns:
+            connection.exec_driver_sql("ALTER TABLE bookings ADD COLUMN location VARCHAR(20)")
+        if "meeting_link" not in booking_columns:
+            connection.exec_driver_sql("ALTER TABLE bookings ADD COLUMN meeting_link VARCHAR(500)")
 
 
 def _columns(connection, table: str) -> set[str]:
@@ -134,6 +140,9 @@ def _rebuild_bookings(connection) -> None:
             cancelled BOOLEAN NOT NULL DEFAULT 0,
             cancel_reason VARCHAR(300),
             cancelled_by VARCHAR(20),
+            duration_minutes INTEGER,
+            location VARCHAR(20),
+            meeting_link VARCHAR(500),
             FOREIGN KEY(event_type_id) REFERENCES event_types (id),
             FOREIGN KEY(guest_id) REFERENCES guests (id)
         )

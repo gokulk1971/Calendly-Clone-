@@ -50,7 +50,6 @@ def _hours(**overrides: str) -> dict[str, str]:
         "host_name": "Alex Rivera",
         "host_timezone": "America/New_York",
         "title": "30-minute meeting",
-        "duration_minutes": "30",
     }
     for weekday in range(7):
         form[f"start_{weekday}"] = "09:00"
@@ -68,6 +67,7 @@ def test_host_sees_an_empty_list_then_the_booking(tmp_path, monkeypatch) -> None
         assert "No upcoming bookings." in empty.text
         assert "/book/alex" in empty.text
         assert "Alex Rivera" in empty.text
+        assert 'name="duration_minutes"' not in empty.text
         assert 'href="/host/alex">Host</a>' not in empty.text
         assert 'href="/host/alex">Alex Rivera</a>' not in empty.text
 
@@ -120,7 +120,6 @@ def test_saving_hours_changes_the_guest_slots(tmp_path, monkeypatch) -> None:
         form["open_2"] = "on"
         form["start_2"] = "10:00"
         form["end_2"] = "11:00"
-        form["duration_minutes"] = "60"
         form["title"] = "Intro call"
 
         saved = client.post("/host/alex", data=form, follow_redirects=False)
@@ -138,8 +137,14 @@ def test_saving_hours_changes_the_guest_slots(tmp_path, monkeypatch) -> None:
         assert guest.status_code == 303
         wednesday = _future_weekday(2)
         thursday = _future_weekday(3)
-        open_day = client.get("/book/alex", params={"date": wednesday, "tz": "America/New_York"})
-        closed_day = client.get("/book/alex", params={"date": thursday, "tz": "America/New_York"})
+        open_day = client.get(
+            "/book/alex",
+            params={"date": wednesday, "tz": "America/New_York", "duration": "60", "location": "meet"},
+        )
+        closed_day = client.get(
+            "/book/alex",
+            params={"date": thursday, "tz": "America/New_York", "duration": "60", "location": "meet"},
+        )
         assert len(_slot_starts(open_day.text)) == 1
         assert "10:00 AM" in open_day.text
         assert _slot_starts(closed_day.text) == []

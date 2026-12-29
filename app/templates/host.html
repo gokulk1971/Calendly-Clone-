@@ -10,7 +10,7 @@
       </form>
     </div>
     <h1 class="mt-2 text-2xl font-semibold tracking-tight">{{ page.name }}</h1>
-    <p class="mt-1 text-stone-600">{{ page.title }} · {{ page.duration_minutes }} min</p>
+    <p class="mt-1 text-stone-600">{{ page.title }}</p>
 
     <label class="mt-6 block text-sm font-medium" for="public-link">Booking link</label>
     <div class="mt-1 flex gap-2">
@@ -27,6 +27,15 @@
         <p class="font-medium">{{ booking.guest_name }}</p>
         <p class="text-stone-600">{{ booking.when }}</p>
         <p class="text-stone-500">{{ booking.guest_email }} · client in {{ booking.guest_timezone }}</p>
+        <p class="text-stone-500">{{ booking.duration_minutes }} min{% if booking.location_label %} · {{ booking.location_label }}{% endif %}</p>
+        {% if booking.meeting_link %}
+        <p class="mt-1 text-stone-600">Link sent: <a class="underline" href="{{ booking.meeting_link }}" target="_blank" rel="noopener noreferrer">{{ booking.meeting_link }}</a></p>
+        {% else %}
+        <form method="post" action="/host/{{ page.slug }}/bookings/{{ booking.id }}/link" class="mt-2 flex flex-col gap-2 sm:flex-row">
+          <input name="meeting_link" type="url" required placeholder="Paste the {{ booking.location_label or 'meeting' }} link" class="min-w-0 flex-1 rounded-lg border border-stone-300 px-3 py-2 text-sm">
+          <button type="submit" class="rounded-lg bg-stone-900 px-3 py-2 text-sm font-medium text-white">Send link</button>
+        </form>
+        {% endif %}
         <div class="mt-2 flex flex-wrap gap-2">
           <a href="/host/{{ page.slug }}/bookings/{{ booking.id }}/calendar" class="rounded-lg bg-stone-900 px-3 py-2 text-sm font-medium text-white">Add to Google Calendar</a>
           <a href="/host/{{ page.slug }}/bookings/{{ booking.id }}/reschedule" class="rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium">Reschedule</a>
@@ -75,24 +84,14 @@
         Meeting title
         <input name="title" value="{{ page.title }}" required maxlength="160" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
       </label>
-      <div class="grid gap-4 sm:grid-cols-2">
-        <label class="block text-sm font-medium">
-          Time zone
-          <select name="host_timezone" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
-            {% for zone in zones %}
-            <option value="{{ zone }}" {% if zone == page.timezone %}selected{% endif %}>{{ zone }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <label class="block text-sm font-medium">
-          Length
-          <select name="duration_minutes" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
-            {% for minutes in (15, 30, 60) %}
-            <option value="{{ minutes }}" {% if minutes == page.duration_minutes %}selected{% endif %}>{{ minutes }} min</option>
-            {% endfor %}
-          </select>
-        </label>
-      </div>
+      <label class="block text-sm font-medium">
+        Time zone
+        <select name="host_timezone" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+          {% for zone in zones %}
+          <option value="{{ zone }}" {% if zone == page.timezone %}selected{% endif %}>{{ zone }}</option>
+          {% endfor %}
+        </select>
+      </label>
 
       <fieldset class="space-y-3">
         <legend class="text-sm font-medium">Weekly hours</legend>

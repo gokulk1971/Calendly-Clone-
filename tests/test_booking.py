@@ -45,6 +45,8 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     page = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
     assert page.status_code == 200
     assert "30-minute meeting" in page.text
+    assert "Length" in page.text
+    assert "Google Meet" in page.text
     assert "9:00 AM" in page.text
     assert 'href="/client/bookings">Your bookings</a>' in page.text
     assert 'href="/book/alex">Book a meeting</a>' not in page.text
@@ -59,6 +61,8 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
         data={
             "guest_timezone": "America/New_York",
             "start": start,
+            "duration": "30",
+            "location": "zoom",
         },
         follow_redirects=False,
     )
@@ -67,6 +71,9 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     assert confirmation.status_code == 200
     assert "You're booked" in confirmation.text
     assert "Sam Patel" in confirmation.text
+    assert "30 min" in confirmation.text
+    assert "Zoom" in confirmation.text
+    assert "Waiting for the host to add the Zoom link." in confirmation.text
     assert "Add to Google Calendar" in confirmation.text
     calendar = client.get(confirmation.url.path + "/calendar")
     assert "Client Google Calendar" in calendar.text

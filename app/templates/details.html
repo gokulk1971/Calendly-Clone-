@@ -2,7 +2,7 @@
 {% block title %}Confirm {{ page.title }}{% endblock %}
 {% block body %}
 <article class="mx-auto max-w-lg rounded-2xl bg-white px-6 py-8 shadow-sm ring-1 ring-stone-200">
-  <p class="text-sm text-stone-500">{{ page.host_name }} · {{ page.duration_minutes }} min</p>
+  <p class="text-sm text-stone-500">{{ page.host_name }} · {{ duration }} min · {{ location_label }}</p>
   <h1 class="mt-2 text-2xl font-semibold tracking-tight">{{ page.title }}</h1>
 
   {% if guest_when %}
@@ -30,6 +30,8 @@
   <form method="post" action="/book/{{ page.slug }}" class="mt-6 space-y-4">
     <input type="hidden" name="start" value="{{ start }}">
     <input type="hidden" name="guest_timezone" value="{{ tz }}">
+    <input type="hidden" name="duration" value="{{ duration }}">
+    <input type="hidden" name="location" value="{{ location }}">
     <button type="submit" class="w-full rounded-lg bg-stone-900 px-4 py-3 text-sm font-medium text-white">Confirm booking</button>
   </form>
   {% endif %}
