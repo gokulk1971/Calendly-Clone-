@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, String, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base, UtcDateTime
@@ -15,6 +15,8 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(120))
     slug: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     timezone: Mapped[str] = mapped_column(String(64))
+    email: Mapped[str] = mapped_column(String(200), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(200))
 
     event_types: Mapped[list[EventType]] = relationship(back_populates="owner")
 
@@ -46,16 +48,35 @@ class WeeklyWindow(Base):
     event_type: Mapped[EventType] = relationship(back_populates="windows")
 
 
+class Guest(Base):
+    __tablename__ = "guests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str] = mapped_column(String(200), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(200))
+
+
 class Booking(Base):
     __tablename__ = "bookings"
-    __table_args__ = (UniqueConstraint("event_type_id", "start_utc", name="uq_booking_slot"),)
+    __table_args__ = (
+        Index(
+            "uq_booking_active_slot",
+            "event_type_id",
+            "start_utc",
+            unique=True,
+            sqlite_where=text("cancelled = 0"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     event_type_id: Mapped[int] = mapped_column(ForeignKey("event_types.id"))
+    guest_id: Mapped[int | None] = mapped_column(ForeignKey("guests.id"), nullable=True)
     guest_name: Mapped[str] = mapped_column(String(120))
     guest_email: Mapped[str] = mapped_column(String(200))
     guest_timezone: Mapped[str] = mapped_column(String(64))
     start_utc: Mapped[datetime] = mapped_column(UtcDateTime)
     end_utc: Mapped[datetime] = mapped_column(UtcDateTime)
+    cancelled: Mapped[bool] = mapped_column(default=False)
 
     event_type: Mapped[EventType] = relationship(back_populates="bookings")

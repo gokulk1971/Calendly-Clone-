@@ -1,9 +1,14 @@
 {% extends "base.html" %}
-{% block title %}You're booked{% endblock %}
+{% block title %}{% if booking.cancelled %}Meeting cancelled{% else %}You're booked{% endif %}{% endblock %}
 {% block body %}
 <article class="mx-auto max-w-lg rounded-2xl bg-white px-6 py-8 shadow-sm ring-1 ring-stone-200">
+  {% if booking.cancelled %}
+  <p class="text-sm font-medium text-stone-500">Cancelled</p>
+  <h1 class="mt-2 text-2xl font-semibold tracking-tight">This meeting was cancelled</h1>
+  {% else %}
   <p class="text-sm font-medium text-emerald-700">Confirmed</p>
   <h1 class="mt-2 text-2xl font-semibold tracking-tight">You're booked</h1>
+  {% endif %}
   <p class="mt-2 text-stone-600">{{ booking.title }} with {{ booking.host_name }}</p>
 
   <dl class="mt-6 space-y-3 text-sm">
@@ -20,6 +25,12 @@
       <dd class="font-medium">{{ booking.guest_name }} · {{ booking.guest_email }}</dd>
     </div>
   </dl>
+
+  {% if can_cancel %}
+  <form method="post" action="/book/{{ booking.slug }}/booked/{{ booking.id }}/cancel" class="mt-6">
+    <button type="submit" class="rounded-lg border border-stone-300 px-4 py-2 text-sm font-medium">Cancel meeting</button>
+  </form>
+  {% endif %}
 
   <p class="mt-6 text-sm">
     <a class="text-stone-600 underline" href="/book/{{ booking.slug }}">Back to open times</a>

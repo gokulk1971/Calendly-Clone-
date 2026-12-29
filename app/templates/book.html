@@ -6,7 +6,6 @@
     <p class="text-sm text-stone-300">{{ page.host_name }}</p>
     <h1 class="mt-2 text-2xl font-semibold tracking-tight">{{ page.title }}</h1>
     <p class="mt-4 text-sm text-stone-300">{{ page.duration_minutes }} min</p>
-    <p class="mt-6 text-sm"><a class="text-stone-300 underline" href="/host/{{ page.slug }}">Host view</a></p>
     <p class="mt-6 text-xs uppercase tracking-wide text-stone-400">Host hours · {{ page.host_zone }}</p>
     <ul class="mt-2 space-y-1 text-sm">
       {% for hour in page.hours %}

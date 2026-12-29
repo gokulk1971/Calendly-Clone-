@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Booking, EventType, User, WeeklyWindow
+from app.models import Booking, EventType, Guest, User, WeeklyWindow
 from app.slots import AvailabilityRule, BusyInterval, available_slots
 
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+\Z")
@@ -59,6 +59,7 @@ class DayHours:
 
 @dataclass(frozen=True)
 class HostBooking:
+    id: int
     guest_name: str
     guest_email: str
     when: str
@@ -89,6 +90,8 @@ class SavedBooking:
     guest_timezone: str
     guest_when: str
     host_when: str
+    cancelled: bool
+    guest_id: int | None
 
 
 def event_page(session: Session, slug: str) -> EventPage | None:
@@ -146,8 +149,7 @@ def book_slot(
     session: Session,
     slug: str,
     *,
-    guest_name: str,
-    guest_email: str,
+    guest: Guest,
     guest_timezone: str,
     start: datetime,
     now: datetime | None = None,
@@ -156,8 +158,8 @@ def book_slot(
     if loaded is None:
         raise UnknownHost(slug)
 
-    name = _clean_name(guest_name)
-    email = _clean_email(guest_email)
+    name = guest.name
+    email = guest.email
     try:
         guest_zone = ZoneInfo(guest_timezone)
     except ZoneInfoNotFoundError as exc:
@@ -181,11 +183,13 @@ def book_slot(
 
     booking = Booking(
         event_type_id=event.id,
+        guest_id=guest.id,
         guest_name=name,
         guest_email=email,
         guest_timezone=str(guest_zone),
         start_utc=start_utc,
         end_utc=start_utc + timedelta(minutes=event.duration_minutes),
+        cancelled=False,
     )
     session.add(booking)
     try:
@@ -216,7 +220,56 @@ def saved_booking(session: Session, slug: str, booking_id: int) -> SavedBooking 
         guest_timezone=booking.guest_timezone,
         guest_when=format_when(booking.start_utc, booking.guest_timezone),
         host_when=format_when(booking.start_utc, user.timezone),
+        cancelled=booking.cancelled,
+        guest_id=booking.guest_id,
     )
+
+
+def cancel_booking(
+    session: Session,
+    booking_id: int,
+    *,
+    host_slug: str | None = None,
+    guest: Guest | None = None,
+) -> Booking:
+    """Cancel a meeting. The time is free again because cancelled rows are ignored."""
+
+    booking = session.get(Booking, booking_id)
+    if booking is None or booking.cancelled:
+        raise FormError("That meeting is already cancelled.")
+    user = booking.event_type.owner
+    if host_slug is not None and user.slug != host_slug:
+        raise FormError("That meeting is not on this host's calendar.")
+    if guest is not None and not _guest_owns(booking, guest):
+        raise FormError("That meeting belongs to another guest.")
+    if host_slug is None and guest is None:
+        raise FormError("Sign in to cancel this meeting.")
+    booking.cancelled = True
+    session.commit()
+    return booking
+
+
+def guest_bookings(session: Session, guest: Guest) -> list[SavedBooking]:
+    bookings = session.scalars(
+        select(Booking)
+        .where(
+            Booking.cancelled.is_(False),
+            (Booking.guest_id == guest.id) | (Booking.guest_email == guest.email),
+        )
+        .order_by(Booking.start_utc)
+    ).all()
+    saved: list[SavedBooking] = []
+    for booking in bookings:
+        item = saved_booking(session, booking.event_type.owner.slug, booking.id)
+        if item is not None:
+            saved.append(item)
+    return saved
+
+
+def _guest_owns(booking: Booking, guest: Guest) -> bool:
+    if booking.guest_id == guest.id:
+        return True
+    return booking.guest_email.lower() == guest.email.lower()
 
 
 def host_page(session: Session, slug: str, now: datetime | None = None) -> HostPage | None:
@@ -338,11 +391,16 @@ def _upcoming(
     moment = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
     bookings = session.scalars(
         select(Booking)
-        .where(Booking.event_type_id == event.id, Booking.start_utc >= moment)
+        .where(
+            Booking.event_type_id == event.id,
+            Booking.start_utc >= moment,
+            Booking.cancelled.is_(False),
+        )
         .order_by(Booking.start_utc)
     ).all()
     return tuple(
         HostBooking(
+            id=booking.id,
             guest_name=booking.guest_name,
             guest_email=booking.guest_email,
             when=format_when(booking.start_utc, host_zone),
@@ -389,7 +447,9 @@ def _rules(windows: list[WeeklyWindow]) -> list[AvailabilityRule]:
 
 
 def _busy(session: Session, event_id: int) -> list[BusyInterval]:
-    bookings = session.scalars(select(Booking).where(Booking.event_type_id == event_id)).all()
+    bookings = session.scalars(
+        select(Booking).where(Booking.event_type_id == event_id, Booking.cancelled.is_(False))
+    ).all()
     return [BusyInterval(start=booking.start_utc, end=booking.end_utc) for booking in bookings]
 
 

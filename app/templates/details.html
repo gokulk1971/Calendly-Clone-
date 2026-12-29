@@ -15,6 +15,10 @@
       <dt class="text-stone-500">{{ page.host_name }}'s time · {{ page.host_zone }}</dt>
       <dd class="font-medium">{{ host_when }}</dd>
     </div>
+    <div>
+      <dt class="text-stone-500">Booking as</dt>
+      <dd class="font-medium">{{ guest.name }} · {{ guest.email }}</dd>
+    </div>
   </dl>
   {% endif %}
 
@@ -26,14 +30,6 @@
   <form method="post" action="/book/{{ page.slug }}" class="mt-6 space-y-4">
     <input type="hidden" name="start" value="{{ start }}">
     <input type="hidden" name="guest_timezone" value="{{ tz }}">
-    <label class="block text-sm font-medium">
-      Name
-      <input name="guest_name" value="{{ guest_name }}" required maxlength="120" autocomplete="name" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
-    </label>
-    <label class="block text-sm font-medium">
-      Email
-      <input name="guest_email" value="{{ guest_email }}" type="email" required maxlength="200" autocomplete="email" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
-    </label>
     <button type="submit" class="w-full rounded-lg bg-stone-900 px-4 py-3 text-sm font-medium text-white">Confirm booking</button>
   </form>
   {% endif %}

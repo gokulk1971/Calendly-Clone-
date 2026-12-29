@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Your bookings{% endblock %}
+{% block body %}
+<article class="mx-auto max-w-lg rounded-2xl bg-white px-6 py-8 shadow-sm ring-1 ring-stone-200">
+  <div class="flex items-start justify-between gap-4">
+    <div>
+      <p class="text-sm text-stone-500">{{ guest.name }}</p>
+      <h1 class="mt-1 text-2xl font-semibold tracking-tight">Your bookings</h1>
+    </div>
+    <form method="post" action="/guest/logout">
+      <button type="submit" class="text-sm text-stone-600 underline">Sign out</button>
+    </form>
+  </div>
+
+  {% if error %}
+  <p class="mt-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">{{ error }}</p>
+  {% endif %}
+
+  {% if bookings %}
+  <ul class="mt-6 divide-y divide-stone-200">
+    {% for booking in bookings %}
+    <li class="py-4 text-sm">
+      <p class="font-medium">{{ booking.title }} with {{ booking.host_name }}</p>
+      <p class="mt-1 text-stone-600">{{ booking.guest_when }}</p>
+      <form method="post" action="/guest/bookings/{{ booking.id }}/cancel" class="mt-3">
+        <button type="submit" class="rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium">Cancel meeting</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="mt-6 rounded-lg bg-stone-50 px-4 py-6 text-sm text-stone-600">You have no upcoming bookings.</p>
+  {% endif %}
+</article>
+{% endblock %}

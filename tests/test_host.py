@@ -7,12 +7,31 @@ from zoneinfo import ZoneInfo
 
 from app.db import init_db
 from app.main import app
+from app.seed import GUEST_EMAIL, GUEST_PASSWORD, HOST_EMAIL, HOST_PASSWORD
 
 
-def _client(tmp_path, monkeypatch) -> TestClient:
+class _SignedInClient:
+    def __init__(self, client: TestClient) -> None:
+        self.client = client
+
+    def __enter__(self) -> TestClient:
+        self.client.__enter__()
+        host = self.client.post(
+            "/host/login",
+            data={"email": HOST_EMAIL, "password": HOST_PASSWORD, "next": "/host/alex"},
+            follow_redirects=False,
+        )
+        assert host.status_code == 303
+        return self.client
+
+    def __exit__(self, *args) -> None:
+        self.client.__exit__(*args)
+
+
+def _client(tmp_path, monkeypatch) -> _SignedInClient:
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'host.db'}")
     init_db()
-    return TestClient(app)
+    return _SignedInClient(TestClient(app))
 
 
 def _future_weekday(weekday: int) -> str:
@@ -50,13 +69,17 @@ def test_host_sees_an_empty_list_then_the_booking(tmp_path, monkeypatch) -> None
         assert "/book/alex" in empty.text
 
         day = _future_weekday(3)
+        guest = client.post(
+            "/guest/login",
+            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/book/alex"},
+            follow_redirects=False,
+        )
+        assert guest.status_code == 303
         page = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
         start = _slot_starts(page.text)[0]
         booked = client.post(
             "/book/alex",
             data={
-                "guest_name": "Sam Patel",
-                "guest_email": "sam@example.com",
                 "guest_timezone": "America/New_York",
                 "start": start,
             },
@@ -64,6 +87,12 @@ def test_host_sees_an_empty_list_then_the_booking(tmp_path, monkeypatch) -> None
         )
         assert booked.status_code == 200
 
+        host = client.post(
+            "/host/login",
+            data={"email": HOST_EMAIL, "password": HOST_PASSWORD, "next": "/host/alex"},
+            follow_redirects=False,
+        )
+        assert host.status_code == 303
         dashboard = client.get("/host/alex")
         assert "Sam Patel" in dashboard.text
         assert "sam@example.com" in dashboard.text
@@ -88,6 +117,12 @@ def test_saving_hours_changes_the_guest_slots(tmp_path, monkeypatch) -> None:
         assert "Saved." in page.text
         assert "Intro call" in page.text
 
+        guest = client.post(
+            "/guest/login",
+            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/book/alex"},
+            follow_redirects=False,
+        )
+        assert guest.status_code == 303
         wednesday = _future_weekday(2)
         thursday = _future_weekday(3)
         open_day = client.get("/book/alex", params={"date": wednesday, "tz": "America/New_York"})
@@ -104,6 +139,12 @@ def test_hours_that_end_before_they_start_are_rejected(tmp_path, monkeypatch) ->
         assert rejected.status_code == 400
         assert "Monday must end after it starts." in rejected.text
 
+        guest = client.post(
+            "/guest/login",
+            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/book/alex"},
+            follow_redirects=False,
+        )
+        assert guest.status_code == 303
         thursday = _future_weekday(3)
         still_open = client.get("/book/alex", params={"date": thursday, "tz": "America/New_York"})
         assert "9:00 AM" in still_open.text
@@ -112,3 +153,13 @@ def test_hours_that_end_before_they_start_are_rejected(tmp_path, monkeypatch) ->
 def test_unknown_host_dashboard_is_not_found(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
         assert client.get("/host/missing").status_code == 404
+
+
+def test_host_page_redirects_when_signed_out(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'locked.db'}")
+    init_db()
+    with TestClient(app) as client:
+        response = client.get("/host/alex", follow_redirects=False)
+        assert response.status_code == 303
+        assert response.headers["location"].startswith("/host/login")
+        assert "Save hours" not in client.get("/host/login").text

@@ -10,8 +10,9 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db import init_db, open_session
 from app.main import app
-from app.models import Booking
+from app.models import Booking, Guest
 from app.schedule import book_slot, format_when
+from app.seed import GUEST_EMAIL, GUEST_PASSWORD
 
 
 @pytest.fixture
@@ -19,6 +20,12 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'book.db'}")
     init_db()
     with TestClient(app) as test_client:
+        signed_in = test_client.post(
+            "/guest/login",
+            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/guest/bookings"},
+            follow_redirects=False,
+        )
+        assert signed_in.status_code == 303
         yield test_client
 
 
@@ -48,8 +55,6 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     booked = client.post(
         "/book/alex",
         data={
-            "guest_name": "Sam Patel",
-            "guest_email": "sam@example.com",
             "guest_timezone": "America/New_York",
             "start": start,
         },
@@ -64,8 +69,6 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     again = client.post(
         "/book/alex",
         data={
-            "guest_name": "Other Guest",
-            "guest_email": "other@example.com",
             "guest_timezone": "America/New_York",
             "start": start,
         },
@@ -94,8 +97,6 @@ def test_kolkata_guest_sees_the_same_instant_in_local_time(client: TestClient) -
     booked = client.post(
         "/book/alex",
         data={
-            "guest_name": "Riya Shah",
-            "guest_email": "riya@example.com",
             "guest_timezone": "Asia/Kolkata",
             "start": first,
         },
@@ -106,21 +107,34 @@ def test_kolkata_guest_sees_the_same_instant_in_local_time(client: TestClient) -
     assert host_clock in booked.text
 
 
-def test_invalid_email_is_rejected(client: TestClient) -> None:
-    day = _thursday()
-    page = client.get("/book/alex", params={"date": day, "tz": "UTC"})
-    start = _slot_starts(page.text)[0]
-    response = client.post(
-        "/book/alex",
-        data={
-            "guest_name": "Sam Patel",
-            "guest_email": "not-an-email",
-            "guest_timezone": "UTC",
-            "start": start,
-        },
-    )
-    assert response.status_code == 400
-    assert "valid email" in response.text
+def test_home_page_does_not_open_the_booking_page(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'home.db'}")
+    init_db()
+    with TestClient(app) as client:
+        home = client.get("/", follow_redirects=False)
+        assert home.status_code == 200
+        assert "TimeKnot" in home.text
+        assert "Pick a time without the back and forth." in home.text
+        assert "9:00 AM" not in home.text
+
+
+def test_booking_requires_a_guest_session(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'anon.db'}")
+    init_db()
+    with TestClient(app) as client:
+        day = _thursday()
+        page = client.get(
+            "/book/alex",
+            params={"date": day, "tz": "UTC"},
+            follow_redirects=False,
+        )
+        assert page.status_code == 303
+        assert page.headers["location"].startswith("/guest/login")
+        assert "9:00 AM" not in page.text
+        login = client.get(page.headers["location"])
+        assert "Guest login" in login.text
+        assert "Host login" in login.text
+        assert "TimeKnot" in login.text
 
 
 def test_unknown_host_is_not_found(client: TestClient) -> None:
@@ -131,15 +145,22 @@ def test_database_rejects_a_duplicate_slot(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'unique.db'}")
     init_db()
     with TestClient(app) as browser:
+        signed_in = browser.post(
+            "/guest/login",
+            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/guest/bookings"},
+            follow_redirects=False,
+        )
+        assert signed_in.status_code == 303
         day = _thursday()
         html = browser.get("/book/alex", params={"date": day, "tz": "UTC"})
         start = datetime.fromisoformat(_slot_starts(html.text)[0])
     with open_session() as session:
+        guest = session.scalar(select(Guest).where(Guest.email == GUEST_EMAIL))
+        assert guest is not None
         booking = book_slot(
             session,
             "alex",
-            guest_name="Sam Patel",
-            guest_email="sam@example.com",
+            guest=guest,
             guest_timezone="UTC",
             start=start,
         )

@@ -3,7 +3,12 @@
 {% block body %}
 <div class="mx-auto max-w-lg space-y-6">
   <article class="rounded-2xl bg-white px-6 py-8 shadow-sm ring-1 ring-stone-200">
-    <p class="text-sm text-stone-500">Host view · no sign-in</p>
+    <div class="flex items-start justify-between gap-4">
+      <p class="text-sm text-stone-500">Host view</p>
+      <form method="post" action="/host/logout">
+        <button type="submit" class="text-sm text-stone-600 underline">Sign out</button>
+      </form>
+    </div>
     <h1 class="mt-2 text-2xl font-semibold tracking-tight">{{ page.name }}</h1>
     <p class="mt-1 text-stone-600">{{ page.title }} · {{ page.duration_minutes }} min</p>
 
@@ -22,6 +27,9 @@
         <p class="font-medium">{{ booking.guest_name }}</p>
         <p class="text-stone-600">{{ booking.when }}</p>
         <p class="text-stone-500">{{ booking.guest_email }} · guest in {{ booking.guest_timezone }}</p>
+        <form method="post" action="/host/{{ page.slug }}/bookings/{{ booking.id }}/cancel" class="mt-2">
+          <button type="submit" class="rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium">Cancel meeting</button>
+        </form>
       </li>
       {% endfor %}
     </ul>

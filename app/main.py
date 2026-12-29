@@ -1,4 +1,4 @@
-"""Booking pages. The host link is /book/alex on a fresh database."""
+"""Booking pages. Host and guest pages require a signed-in session."""
 
 from __future__ import annotations
 
@@ -11,9 +11,13 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pathlib import Path
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db import get_db, init_db
+from app.auth import clear_session, read_session, safe_next, set_session, verify_password, hash_password
+from app.db import get_db, init_db, session_factory
+from app.models import Guest, User
 from app.schedule import (
     DayHours,
     FormError,
@@ -21,16 +25,29 @@ from app.schedule import (
     SlotUnavailable,
     UnknownHost,
     book_slot,
+    cancel_booking,
     event_page,
     format_when,
+    guest_bookings,
     host_page,
     open_choices,
     save_host,
     saved_booking,
 )
-from app.seed import SEED_SLUG
+from app.seed import GUEST_EMAIL, GUEST_PASSWORD, HOST_EMAIL, HOST_PASSWORD, SEED_SLUG
 
-TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+def _nav_context(request: Request) -> dict:
+    session = session_factory()()
+    try:
+        return {"nav_guest": _guest(request, session), "nav_host": _host(request, session)}
+    finally:
+        session.close()
+
+
+TEMPLATES = Jinja2Templates(
+    directory=str(Path(__file__).parent / "templates"),
+    context_processors=[_nav_context],
+)
 
 GUEST_ZONES = (
     "America/New_York",
@@ -54,12 +71,16 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Meeting scheduler", lifespan=lifespan)
+app = FastAPI(title="TimeKnot", lifespan=lifespan)
 
 
 @app.get("/")
-def home():
-    return RedirectResponse(f"/book/{SEED_SLUG}", status_code=302)
+def home(request: Request):
+    return TEMPLATES.TemplateResponse(
+        request,
+        "home.html",
+        {"book_url": f"/book/{SEED_SLUG}"},
+    )
 
 
 @app.get("/book/{slug}")
@@ -73,6 +94,11 @@ def book_page(
     page = event_page(session, slug)
     if page is None:
         raise HTTPException(status_code=404, detail="No scheduling page for that link.")
+    if _guest(request, session) is None:
+        nxt = request.url.path
+        if request.url.query:
+            nxt = f"{nxt}?{request.url.query}"
+        return RedirectResponse(f"/guest/login?{urlencode({'next': nxt})}", status_code=303)
 
     zone = _zone_or_400(tz, fallback=page.host_zone)
     guest_date = _date_or_400(date_value, zone)
@@ -83,6 +109,7 @@ def book_page(
         "book.html",
         {
             "page": page,
+            "guest": _guest(request, session),
             "guest_date": guest_date.isoformat(),
             "date_heading": _date_heading(guest_date),
             "today": today.isoformat(),
@@ -106,12 +133,16 @@ def details_page(
     page = event_page(session, slug)
     if page is None:
         raise HTTPException(status_code=404, detail="No scheduling page for that link.")
+    guest = _guest(request, session)
+    if guest is None:
+        nxt = f"/book/{slug}/details?{urlencode({'start': start, 'tz': tz})}"
+        return RedirectResponse(f"/guest/login?{urlencode({'next': nxt})}", status_code=303)
     try:
         start_at = _parse_start(start)
         zone = ZoneInfo(tz)
     except (FormError, ZoneInfoNotFoundError) as exc:
         message = exc.message if isinstance(exc, FormError) else "Choose a valid time zone."
-        return _details(request, page, start, tz, None, None, message, 400, show_form=False)
+        return _details(request, page, guest, start, tz, None, None, message, 400, show_form=False)
 
     choices = open_choices(session, slug, start_at.astimezone(zone).date(), str(zone))
     still_open = any(choice.start == start_at.isoformat() for choice in choices or [])
@@ -119,6 +150,7 @@ def details_page(
     return _details(
         request,
         page,
+        guest,
         start_at.isoformat(),
         str(zone),
         format_when(start_at, str(zone)),
@@ -133,8 +165,6 @@ def details_page(
 def create_booking(
     request: Request,
     slug: str,
-    guest_name: str = Form(),
-    guest_email: str = Form(),
     guest_timezone: str = Form(),
     start: str = Form(),
     session: Session = Depends(get_db),
@@ -142,6 +172,9 @@ def create_booking(
     page = event_page(session, slug)
     if page is None:
         raise HTTPException(status_code=404, detail="No scheduling page for that link.")
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/guest/login", status_code=303)
 
     try:
         start_at = _parse_start(start)
@@ -149,7 +182,7 @@ def create_booking(
     except (FormError, ZoneInfoNotFoundError) as exc:
         message = exc.message if isinstance(exc, FormError) else "Choose a valid time zone."
         return _details(
-            request, page, start, guest_timezone, None, None, message, 400, show_form=False
+            request, page, guest, start, guest_timezone, None, None, message, 400, show_form=False
         )
 
     guest_when = format_when(start_at, str(zone))
@@ -158,8 +191,7 @@ def create_booking(
         booking = book_slot(
             session,
             slug,
-            guest_name=guest_name,
-            guest_email=guest_email,
+            guest=guest,
             guest_timezone=str(zone),
             start=start_at,
         )
@@ -167,6 +199,7 @@ def create_booking(
         return _details(
             request,
             page,
+            guest,
             start_at.isoformat(),
             str(zone),
             guest_when,
@@ -174,13 +207,12 @@ def create_booking(
             exc.message,
             400,
             show_form=True,
-            guest_name=guest_name,
-            guest_email=guest_email,
         )
     except (SlotUnavailable, UnknownHost):
         return _details(
             request,
             page,
+            guest,
             start_at.isoformat(),
             str(zone),
             guest_when,
@@ -193,6 +225,62 @@ def create_booking(
     return RedirectResponse(f"/book/{slug}/booked/{booking.id}", status_code=303)
 
 
+@app.get("/host/login")
+def host_login_page(request: Request, next: str | None = Query(default=None)):
+    return TEMPLATES.TemplateResponse(
+        request,
+        "login.html",
+        {
+            "role": "host",
+            "title": "Host login",
+            "action": "/host/login",
+            "next": safe_next(next, f"/host/{SEED_SLUG}"),
+            "error": None,
+            "email": HOST_EMAIL,
+            "hint": f"Seeded host: {HOST_EMAIL} / {HOST_PASSWORD}",
+            "register_url": None,
+        },
+    )
+
+
+@app.post("/host/login")
+def host_login(
+    request: Request,
+    email: str = Form(),
+    password: str = Form(),
+    next: str = Form(default=""),
+    session: Session = Depends(get_db),
+):
+    host = session.scalar(select(User).where(User.email == email.strip().lower()))
+    destination = safe_next(next, f"/host/{SEED_SLUG}")
+    if host is None or not verify_password(password, host.password_hash):
+        return TEMPLATES.TemplateResponse(
+            request,
+            "login.html",
+            {
+                "role": "host",
+                "title": "Host login",
+                "action": "/host/login",
+                "next": destination,
+                "error": "Email or password is wrong.",
+                "email": email,
+                "hint": f"Seeded host: {HOST_EMAIL} / {HOST_PASSWORD}",
+                "register_url": None,
+            },
+            status_code=401,
+        )
+    response = RedirectResponse(destination if destination.startswith("/host/") else f"/host/{host.slug}", status_code=303)
+    set_session(response, "host", host.id)
+    return response
+
+
+@app.post("/host/logout")
+def host_logout():
+    response = RedirectResponse("/host/login", status_code=303)
+    clear_session(response, "host")
+    return response
+
+
 @app.get("/host/{slug}")
 def host_dashboard(
     request: Request,
@@ -200,6 +288,9 @@ def host_dashboard(
     saved: str | None = Query(default=None),
     session: Session = Depends(get_db),
 ):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
     page = host_page(session, slug)
     if page is None:
         raise HTTPException(status_code=404, detail="No host for that link.")
@@ -208,6 +299,9 @@ def host_dashboard(
 
 @app.post("/host/{slug}")
 async def save_host_page(request: Request, slug: str, session: Session = Depends(get_db)):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
     current = host_page(session, slug)
     if current is None:
         raise HTTPException(status_code=404, detail="No host for that link.")
@@ -232,17 +326,202 @@ async def save_host_page(request: Request, slug: str, session: Session = Depends
     return RedirectResponse(f"/host/{page.slug}?saved=1", status_code=303)
 
 
+@app.post("/host/{slug}/bookings/{booking_id}/cancel")
+def host_cancel(request: Request, slug: str, booking_id: int, session: Session = Depends(get_db)):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    try:
+        cancel_booking(session, booking_id, host_slug=slug)
+    except FormError as exc:
+        page = host_page(session, slug)
+        if page is None:
+            raise HTTPException(status_code=404, detail="No host for that link.") from exc
+        return _host_response(request, page, False, exc.message, status_code=400)
+    return RedirectResponse(f"/host/{slug}", status_code=303)
+
+
+@app.get("/guest/login")
+def guest_login_page(request: Request, next: str | None = Query(default=None)):
+    return TEMPLATES.TemplateResponse(
+        request,
+        "login.html",
+        {
+            "role": "guest",
+            "title": "Guest login",
+            "action": "/guest/login",
+            "next": safe_next(next, "/guest/bookings"),
+            "error": None,
+            "email": "",
+            "hint": f"Seeded guest: {GUEST_EMAIL} / {GUEST_PASSWORD}",
+            "register_url": f"/guest/register?{urlencode({'next': safe_next(next, '/guest/bookings')})}",
+        },
+    )
+
+
+@app.post("/guest/login")
+def guest_login(
+    request: Request,
+    email: str = Form(),
+    password: str = Form(),
+    next: str = Form(default=""),
+    session: Session = Depends(get_db),
+):
+    guest = session.scalar(select(Guest).where(Guest.email == email.strip().lower()))
+    destination = safe_next(next, "/guest/bookings")
+    if guest is None or not verify_password(password, guest.password_hash):
+        return TEMPLATES.TemplateResponse(
+            request,
+            "login.html",
+            {
+                "role": "guest",
+                "title": "Guest login",
+                "action": "/guest/login",
+                "next": destination,
+                "error": "Email or password is wrong.",
+                "email": email,
+                "hint": f"Seeded guest: {GUEST_EMAIL} / {GUEST_PASSWORD}",
+                "register_url": f"/guest/register?{urlencode({'next': destination})}",
+            },
+            status_code=401,
+        )
+    response = RedirectResponse(destination, status_code=303)
+    set_session(response, "guest", guest.id)
+    return response
+
+
+@app.get("/guest/register")
+def guest_register_page(request: Request, next: str | None = Query(default=None)):
+    return TEMPLATES.TemplateResponse(
+        request,
+        "register.html",
+        {"next": safe_next(next, "/guest/bookings"), "error": None, "name": "", "email": ""},
+    )
+
+
+@app.post("/guest/register")
+def guest_register(
+    request: Request,
+    name: str = Form(),
+    email: str = Form(),
+    password: str = Form(),
+    next: str = Form(default=""),
+    session: Session = Depends(get_db),
+):
+    destination = safe_next(next, "/guest/bookings")
+    cleaned_name = " ".join(name.split())
+    cleaned_email = email.strip().lower()
+    error = None
+    if not cleaned_name or len(cleaned_name) > 120:
+        error = "Enter your name."
+    elif "@" not in cleaned_email or "." not in cleaned_email or len(cleaned_email) > 200:
+        error = "Enter a valid email address."
+    elif len(password) < 8:
+        error = "Use a password of at least 8 characters."
+    elif session.scalar(select(Guest).where(Guest.email == cleaned_email)) is not None:
+        error = "That email already has an account."
+    if error:
+        return TEMPLATES.TemplateResponse(
+            request,
+            "register.html",
+            {"next": destination, "error": error, "name": name, "email": email},
+            status_code=400,
+        )
+    guest = Guest(name=cleaned_name, email=cleaned_email, password_hash=hash_password(password))
+    session.add(guest)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        return TEMPLATES.TemplateResponse(
+            request,
+            "register.html",
+            {"next": destination, "error": "That email already has an account.", "name": name, "email": email},
+            status_code=400,
+        )
+    response = RedirectResponse(destination, status_code=303)
+    set_session(response, "guest", guest.id)
+    return response
+
+
+@app.post("/guest/logout")
+def guest_logout():
+    response = RedirectResponse("/", status_code=303)
+    clear_session(response, "guest")
+    return response
+
+
+@app.get("/guest/bookings")
+def guest_booking_list(request: Request, session: Session = Depends(get_db)):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/guest/login?next=/guest/bookings", status_code=303)
+    return TEMPLATES.TemplateResponse(
+        request,
+        "guest_bookings.html",
+        {"guest": guest, "bookings": guest_bookings(session, guest), "error": None},
+    )
+
+
+@app.post("/guest/bookings/{booking_id}/cancel")
+def guest_cancel(request: Request, booking_id: int, session: Session = Depends(get_db)):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/guest/login?next=/guest/bookings", status_code=303)
+    try:
+        cancel_booking(session, booking_id, guest=guest)
+    except FormError as exc:
+        return TEMPLATES.TemplateResponse(
+            request,
+            "guest_bookings.html",
+            {"guest": guest, "bookings": guest_bookings(session, guest), "error": exc.message},
+            status_code=400,
+        )
+    return RedirectResponse("/guest/bookings", status_code=303)
+
+
 @app.get("/book/{slug}/booked/{booking_id}")
 def booked_page(request: Request, slug: str, booking_id: int, session: Session = Depends(get_db)):
     booking = saved_booking(session, slug, booking_id)
     if booking is None:
         raise HTTPException(status_code=404, detail="No booking for that link.")
-    return TEMPLATES.TemplateResponse(request, "booked.html", {"booking": booking})
+    guest = _guest(request, session)
+    can_cancel = (
+        guest is not None
+        and not booking.cancelled
+        and (booking.guest_id == guest.id or booking.guest_email.lower() == guest.email.lower())
+    )
+    return TEMPLATES.TemplateResponse(
+        request,
+        "booked.html",
+        {"booking": booking, "can_cancel": can_cancel},
+    )
+
+
+@app.post("/book/{slug}/booked/{booking_id}/cancel")
+def guest_cancel_from_confirmation(
+    request: Request,
+    slug: str,
+    booking_id: int,
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/guest/login", status_code=303)
+    booking = saved_booking(session, slug, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="No booking for that link.")
+    try:
+        cancel_booking(session, booking_id, guest=guest)
+    except FormError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
+    return RedirectResponse(f"/book/{slug}/booked/{booking_id}", status_code=303)
 
 
 def _details(
     request,
     page,
+    guest,
     start,
     tz,
     guest_when,
@@ -251,22 +530,19 @@ def _details(
     status_code,
     *,
     show_form: bool,
-    guest_name: str = "",
-    guest_email: str = "",
 ):
     return TEMPLATES.TemplateResponse(
         request,
         "details.html",
         {
             "page": page,
+            "guest": guest,
             "start": start,
             "tz": tz,
             "guest_when": guest_when,
             "host_when": host_when,
             "error": error,
             "show_form": show_form,
-            "guest_name": guest_name,
-            "guest_email": guest_email,
             "back_url": _book_link(page.slug, None, tz),
         },
         status_code=status_code,
@@ -286,6 +562,40 @@ def _host_response(request, page: HostPage, saved: bool, error: str | None, stat
         },
         status_code=status_code,
     )
+
+
+def _host_gate(request: Request, session: Session, slug: str):
+    host = _host(request, session)
+    if host is None:
+        nxt = f"/host/{slug}"
+        return RedirectResponse(f"/host/login?{urlencode({'next': nxt})}", status_code=303)
+    if host.slug != slug:
+        if event_page(session, slug) is None:
+            raise HTTPException(status_code=404, detail="No host for that link.")
+        return RedirectResponse(f"/host/{host.slug}", status_code=303)
+    return None
+
+
+def _host(request: Request, session: Session) -> User | None:
+    if _sessions_conflict(request):
+        return None
+    current = read_session(request, "host")
+    if current is None or current[0] != "host":
+        return None
+    return session.get(User, current[1])
+
+
+def _guest(request: Request, session: Session) -> Guest | None:
+    if _sessions_conflict(request):
+        return None
+    current = read_session(request, "guest")
+    if current is None or current[0] != "guest":
+        return None
+    return session.get(Guest, current[1])
+
+
+def _sessions_conflict(request: Request) -> bool:
+    return read_session(request, "host") is not None and read_session(request, "guest") is not None
 
 
 def _duration_or_error(raw) -> int:

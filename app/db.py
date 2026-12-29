@@ -81,8 +81,75 @@ def init_db() -> None:
 
     engine = get_engine()
     Base.metadata.create_all(engine)
+    _upgrade_existing_database(engine)
     with session_factory()() as session:
         seed(session)
+
+
+def _upgrade_existing_database(engine: Engine) -> None:
+    """Add login and cancellation columns to a database created before they existed."""
+
+    with engine.begin() as connection:
+        user_columns = _columns(connection, "users")
+        if "email" not in user_columns:
+            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN email VARCHAR(200)")
+        if "password_hash" not in user_columns:
+            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN password_hash VARCHAR(200)")
+
+        booking_columns = _columns(connection, "bookings")
+        if "cancelled" not in booking_columns or "guest_id" not in booking_columns:
+            _rebuild_bookings(connection)
+        else:
+            connection.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_booking_active_slot "
+                "ON bookings (event_type_id, start_utc) WHERE cancelled = 0"
+            )
+
+
+def _columns(connection, table: str) -> set[str]:
+    rows = connection.exec_driver_sql(f"PRAGMA table_info({table})")
+    return {row[1] for row in rows}
+
+
+def _rebuild_bookings(connection) -> None:
+    """Drop the old unique slot rule so a cancelled time can be booked again."""
+
+    connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+    connection.exec_driver_sql(
+        """
+        CREATE TABLE bookings_new (
+            id INTEGER NOT NULL PRIMARY KEY,
+            event_type_id INTEGER NOT NULL,
+            guest_id INTEGER,
+            guest_name VARCHAR(120) NOT NULL,
+            guest_email VARCHAR(200) NOT NULL,
+            guest_timezone VARCHAR(64) NOT NULL,
+            start_utc DATETIME NOT NULL,
+            end_utc DATETIME NOT NULL,
+            cancelled BOOLEAN NOT NULL DEFAULT 0,
+            FOREIGN KEY(event_type_id) REFERENCES event_types (id),
+            FOREIGN KEY(guest_id) REFERENCES guests (id)
+        )
+        """
+    )
+    connection.exec_driver_sql(
+        """
+        INSERT INTO bookings_new (
+            id, event_type_id, guest_id, guest_name, guest_email,
+            guest_timezone, start_utc, end_utc, cancelled
+        )
+        SELECT id, event_type_id, NULL, guest_name, guest_email,
+               guest_timezone, start_utc, end_utc, 0
+        FROM bookings
+        """
+    )
+    connection.exec_driver_sql("DROP TABLE bookings")
+    connection.exec_driver_sql("ALTER TABLE bookings_new RENAME TO bookings")
+    connection.exec_driver_sql(
+        "CREATE UNIQUE INDEX uq_booking_active_slot "
+        "ON bookings (event_type_id, start_utc) WHERE cancelled = 0"
+    )
+    connection.exec_driver_sql("PRAGMA foreign_keys=ON")
 
 
 @contextmanager
