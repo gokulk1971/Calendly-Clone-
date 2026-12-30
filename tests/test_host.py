@@ -160,6 +160,57 @@ def test_saving_hours_changes_the_guest_slots(tmp_path, monkeypatch) -> None:
         assert _slot_starts(closed_day.text) == []
 
 
+def test_saving_hours_updates_every_event(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        created = client.post(
+            "/host/alex/events",
+            data={"title": "Intro call", "duration_minutes": "15"},
+            follow_redirects=False,
+        )
+        assert created.status_code == 303
+
+        form = _hours()
+        form["event_slug"] = "intro-call"
+        for weekday in range(7):
+            form.pop(f"open_{weekday}", None)
+        form["open_2"] = "on"
+        form["start_2"] = "10:00"
+        form["end_2"] = "11:00"
+        saved = client.post("/host/alex", data=form, follow_redirects=False)
+        assert saved.status_code == 303
+
+        guest = client.post(
+            "/client/login",
+            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/book/alex"},
+            follow_redirects=False,
+        )
+        assert guest.status_code == 303
+        wednesday = _future_weekday(2)
+        thursday = _future_weekday(3)
+        older = client.get(
+            "/book/alex/30-minute-meeting",
+            params={"date": wednesday, "tz": "America/New_York"},
+        )
+        newer = client.get(
+            "/book/alex/intro-call",
+            params={"date": wednesday, "tz": "America/New_York"},
+        )
+        older_closed = client.get(
+            "/book/alex/30-minute-meeting",
+            params={"date": thursday, "tz": "America/New_York"},
+        )
+        newer_closed = client.get(
+            "/book/alex/intro-call",
+            params={"date": thursday, "tz": "America/New_York"},
+        )
+        assert "10:00 AM" in older.text
+        assert "10:30 AM" in older.text
+        assert "10:00 AM" in newer.text
+        assert "10:45 AM" in newer.text
+        assert _slot_starts(older_closed.text) == []
+        assert _slot_starts(newer_closed.text) == []
+
+
 def test_hours_that_end_before_they_start_are_rejected(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
         form = _hours(end_0="08:00")

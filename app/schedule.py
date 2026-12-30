@@ -631,7 +631,8 @@ def host_page(
     if loaded is None and events:
         loaded = _load(session, slug)
     event = loaded[1] if loaded is not None else None
-    windows = loaded[2] if loaded is not None else []
+    shared = _load(session, slug) if events else None
+    windows = shared[2] if shared is not None else []
     return _host_page(
         user,
         event,
@@ -655,7 +656,7 @@ def save_host(
     days: list[DayHours] | tuple[DayHours, ...],
     event_slug: str | None = None,
 ) -> HostPage:
-    """Replace the host profile and weekly hours. One window per open day."""
+    """Replace the host profile and weekly hours for every event. One window per open day."""
 
     loaded = _load(session, slug, event_slug)
     if loaded is None:
@@ -679,20 +680,21 @@ def save_host(
             raise FormError(f"{day.label} must end after it starts.")
         parsed.append((day.weekday, start_minute, end_minute))
 
-    user, event, windows = loaded
+    user, event, _windows = loaded
     user.name = cleaned_name
     user.timezone = timezone_name
     event.title = cleaned_title
     event.duration_minutes = minutes
     if not event.slug:
         event.slug = _unique_event_slug(session, user.id, cleaned_title, event.id)
-    for window in windows:
-        session.delete(window)
-    session.flush()
-    event.windows = [
-        WeeklyWindow(weekday=weekday, start_minute=start_minute, end_minute=end_minute)
-        for weekday, start_minute, end_minute in parsed
-    ]
+    for item in _active_events(session, user.id):
+        for window in list(item.windows):
+            session.delete(window)
+        session.flush()
+        item.windows = [
+            WeeklyWindow(weekday=weekday, start_minute=start_minute, end_minute=end_minute)
+            for weekday, start_minute, end_minute in parsed
+        ]
     session.commit()
     saved = host_page(session, slug, event_slug=event.slug)
     if saved is None:

@@ -50,7 +50,7 @@ Optional environment variables are listed in `.env.example`. Local use works wit
 ## What the app does
 
 - Hosts and clients sign up and sign in with separate accounts.
-- A host can keep more than one event, each with its own length and weekly hours.
+- A host can keep more than one event, each with its own length. Weekly hours apply to every event.
 - Meeting lengths are 15, 30, 45, or 60 minutes.
 - A client books only through a host-shared link, after signing in.
 - Times are stored in UTC and shown in the viewer's time zone.
