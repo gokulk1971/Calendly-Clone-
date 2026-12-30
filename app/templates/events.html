@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Book with {{ host_name }}{% endblock %}
+{% block body %}
+<article class="mx-auto max-w-lg rounded-2xl bg-white px-6 py-8 shadow-sm ring-1 ring-stone-200">
+  <p class="text-sm text-stone-500">{{ host_name }}</p>
+  <h1 class="mt-2 text-2xl font-semibold tracking-tight">Choose an event</h1>
+  <p class="mt-2 text-sm text-stone-600">Bookings must be at least 2 hours ahead. The host keeps 10 minutes between meetings.</p>
+
+  {% if events %}
+  <ul class="mt-6 space-y-3">
+    {% for event in events %}
+    <li>
+      <a href="/book/{{ slug }}/{{ event.slug }}" class="block rounded-lg border border-stone-300 px-4 py-4 hover:border-stone-900 hover:bg-stone-50">
+        <p class="font-medium">{{ event.title }}</p>
+        <p class="mt-1 text-sm text-stone-500">{{ event.duration_minutes }} min</p>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="mt-6 rounded-lg bg-stone-50 px-4 py-6 text-sm text-stone-600">This host has no events yet.</p>
+  {% endif %}
+</article>
+{% endblock %}

@@ -49,10 +49,10 @@ def _login_host(client: TestClient) -> None:
 
 def _book(client: TestClient) -> int:
     day = _thursday()
-    page = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+    page = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
     start = _slot_starts(page.text)[0]
     booked = client.post(
-        "/book/alex",
+        "/book/alex/30-minute-meeting",
         data={"guest_timezone": "America/New_York", "start": start},
         follow_redirects=False,
     )

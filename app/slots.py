@@ -59,6 +59,7 @@ def available_slots(
     busy: list[BusyInterval] | tuple[BusyInterval, ...] = (),
     now: datetime | None = None,
     slot_step_minutes: int | None = None,
+    min_notice_minutes: int = 0,
 ) -> list[datetime]:
     """Slot starts, in UTC, that a guest can book on guest_date.
 
@@ -75,10 +76,13 @@ def available_slots(
     step_minutes = duration_minutes if slot_step_minutes is None else slot_step_minutes
     if step_minutes <= 0:
         raise ValueError("slot_step_minutes must be positive")
+    if min_notice_minutes < 0:
+        raise ValueError("min_notice_minutes must be zero or more")
 
     host = _zone(host_zone)
     guest = _zone(guest_zone)
     moment = datetime.now(timezone.utc) if now is None else _as_utc(now, "now")
+    earliest = moment + timedelta(minutes=min_notice_minutes)
     duration = timedelta(minutes=duration_minutes)
     step = timedelta(minutes=step_minutes)
 
@@ -95,7 +99,7 @@ def available_slots(
         while cursor + duration <= window_end:
             slot_end = cursor + duration
             starts_on_guest_day = guest_start <= cursor < guest_end
-            if starts_on_guest_day and cursor >= moment and not _blocked(cursor, slot_end, blocked):
+            if starts_on_guest_day and cursor >= earliest and not _blocked(cursor, slot_end, blocked):
                 found.add(cursor)
             cursor += step
 

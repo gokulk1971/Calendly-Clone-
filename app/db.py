@@ -116,6 +116,39 @@ def _upgrade_existing_database(engine: Engine) -> None:
         if "meeting_link" not in booking_columns:
             connection.exec_driver_sql("ALTER TABLE bookings ADD COLUMN meeting_link VARCHAR(500)")
 
+        event_columns = _columns(connection, "event_types")
+        if "slug" not in event_columns:
+            connection.exec_driver_sql("ALTER TABLE event_types ADD COLUMN slug VARCHAR(80) DEFAULT ''")
+        rows = connection.exec_driver_sql("SELECT id, user_id, title, slug FROM event_types").fetchall()
+        used: dict[int, set[str]] = {}
+        for event_id, user_id, title, slug in rows:
+            taken = used.setdefault(user_id, set())
+            cleaned = (slug or "").strip() or _slugify(title or "meeting")
+            candidate = cleaned
+            suffix = 2
+            while candidate in taken:
+                candidate = f"{cleaned}-{suffix}"
+                suffix += 1
+            taken.add(candidate)
+            if candidate != slug:
+                connection.exec_driver_sql(
+                    "UPDATE event_types SET slug = ? WHERE id = ?",
+                    (candidate, event_id),
+                )
+        connection.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_event_type_host_slug ON event_types (user_id, slug)"
+        )
+        if "removed" not in event_columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE event_types ADD COLUMN removed BOOLEAN NOT NULL DEFAULT 0"
+            )
+
+
+def _slugify(value: str) -> str:
+    cleaned = "".join(char.lower() if char.isalnum() else "-" for char in value)
+    slug = "-".join(part for part in cleaned.split("-") if part)
+    return slug[:80] or "meeting"
+
 
 def _columns(connection, table: str) -> set[str]:
     rows = connection.exec_driver_sql(f"PRAGMA table_info({table})")

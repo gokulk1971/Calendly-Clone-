@@ -42,26 +42,36 @@ def _slot_starts(html: str) -> list[str]:
 
 def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None:
     day = _thursday()
-    page = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+    listing = client.get("/book/alex")
+    assert listing.status_code == 200
+    assert "30-minute meeting" in listing.text
+    assert "Choose an event" in listing.text
+    assert "Bookings must be at least 2 hours ahead" in listing.text
+    page = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
     assert page.status_code == 200
     assert "30-minute meeting" in page.text
-    assert "Length" in page.text
+    assert "30 min" in page.text
+    assert "Book at least 2 hours ahead" in page.text
+    assert "10 minutes stay free between meetings" not in page.text
+    assert "Blocked" not in page.text
+    assert "Lunch" in page.text
+    assert "1:00 PM – 1:30 PM" in page.text
+    assert 'name="duration"' not in page.text
     assert "Google Meet" in page.text
     assert "9:00 AM" in page.text
     assert 'href="/client/bookings">Your bookings</a>' in page.text
     assert 'href="/book/alex">Book a meeting</a>' not in page.text
 
     start = _slot_starts(page.text)[0]
-    details = client.get("/book/alex/details", params={"start": start, "tz": "America/New_York"})
+    details = client.get("/book/alex/30-minute-meeting/details", params={"start": start, "tz": "America/New_York"})
     assert details.status_code == 200
     assert "Confirm booking" in details.text
 
     booked = client.post(
-        "/book/alex",
+        "/book/alex/30-minute-meeting",
         data={
             "guest_timezone": "America/New_York",
             "start": start,
-            "duration": "30",
             "location": "zoom",
         },
         follow_redirects=False,
@@ -81,7 +91,7 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     assert "calendar.google.com%2Fcalendar%2Frender" in calendar.text
 
     again = client.post(
-        "/book/alex",
+        "/book/alex/30-minute-meeting",
         data={
             "guest_timezone": "America/New_York",
             "start": start,
@@ -90,14 +100,14 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     assert again.status_code == 409
     assert "no longer available" in again.text
 
-    refreshed = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+    refreshed = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
     assert start not in _slot_starts(refreshed.text)
 
 
 def test_kolkata_guest_sees_the_same_instant_in_local_time(client: TestClient) -> None:
     day = _thursday()
-    new_york = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
-    kolkata = client.get("/book/alex", params={"date": day, "tz": "Asia/Kolkata"})
+    new_york = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
+    kolkata = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "Asia/Kolkata"})
     first = _slot_starts(new_york.text)[0]
     start = datetime.fromisoformat(first)
     guest_clock = format_when(start, "Asia/Kolkata").split(" at ")[1]
@@ -109,7 +119,7 @@ def test_kolkata_guest_sees_the_same_instant_in_local_time(client: TestClient) -
     assert guest_clock != host_clock
 
     booked = client.post(
-        "/book/alex",
+        "/book/alex/30-minute-meeting",
         data={
             "guest_timezone": "Asia/Kolkata",
             "start": first,
@@ -140,7 +150,7 @@ def test_booking_requires_a_guest_session(tmp_path, monkeypatch) -> None:
     with TestClient(app) as client:
         day = _thursday()
         page = client.get(
-            "/book/alex",
+            "/book/alex/30-minute-meeting",
             params={"date": day, "tz": "UTC"},
             follow_redirects=False,
         )
@@ -168,7 +178,7 @@ def test_database_rejects_a_duplicate_slot(tmp_path, monkeypatch) -> None:
         )
         assert signed_in.status_code == 303
         day = _thursday()
-        html = browser.get("/book/alex", params={"date": day, "tz": "UTC"})
+        html = browser.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "UTC"})
         start = datetime.fromisoformat(_slot_starts(html.text)[0])
     with open_session() as session:
         guest = session.scalar(select(Guest).where(Guest.email == GUEST_EMAIL))
@@ -179,6 +189,7 @@ def test_database_rejects_a_duplicate_slot(tmp_path, monkeypatch) -> None:
             guest=guest,
             guest_timezone="UTC",
             start=start,
+            event_slug="30-minute-meeting",
         )
         session.add(
             Booking(

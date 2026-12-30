@@ -2,6 +2,8 @@
 
 The cookie holds a role and an account id. It is signed so a browser
 cannot switch from a client session to a host session by editing it.
+The cookie lasts only for the current browser session, and a server
+restart ends it as well.
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ from fastapi import Request, Response
 HOST_COOKIE = "scheduler_host"
 GUEST_COOKIE = "scheduler_guest"
 _ITERATIONS = 120_000
+# New value on every process start, so a restart ends leftover browser sessions.
+BOOT_ID = secrets.token_hex(16)
 
 
 def hash_password(password: str) -> str:
@@ -38,13 +42,12 @@ def set_session(response: Response, role: str, account_id: int) -> None:
 
     other = "guest" if role == "host" else "host"
     clear_session(response, other)
-    payload = f"{role}:{account_id}"
+    payload = f"{role}:{account_id}:{BOOT_ID}"
     response.set_cookie(
         _cookie_name(role),
         f"{payload}.{_sign(payload)}",
         httponly=True,
         samesite="lax",
-        max_age=60 * 60 * 24 * 14,
     )
 
 
@@ -59,8 +62,9 @@ def read_session(request: Request, role: str) -> tuple[str, int] | None:
     payload, signature = raw.rsplit(".", 1)
     if not hmac.compare_digest(signature, _sign(payload)):
         return None
-    found_role, _, account_id = payload.partition(":")
-    if found_role != role or not account_id.isdigit():
+    found_role, _, rest = payload.partition(":")
+    account_id, _, boot_id = rest.partition(":")
+    if found_role != role or not account_id.isdigit() or boot_id != BOOT_ID:
         return None
     return found_role, int(account_id)
 

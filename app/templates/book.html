@@ -5,20 +5,23 @@
   <header class="bg-stone-900 px-6 py-8 text-stone-100">
     <p class="text-sm text-stone-300">{{ page.host_name }}</p>
     <h1 class="mt-2 text-2xl font-semibold tracking-tight">{{ page.title }}</h1>
-    <p class="mt-4 text-sm text-stone-300">{{ duration }} min · {% for value, label in locations %}{% if value == location %}{{ label }}{% endif %}{% endfor %}</p>
+    <p class="mt-4 text-sm text-stone-300">{{ page.duration_minutes }} min · {% for value, label in locations %}{% if value == location %}{{ label }}{% endif %}{% endfor %}</p>
     <p class="mt-6 text-xs uppercase tracking-wide text-stone-400">Host hours · {{ page.host_zone }}</p>
     <ul class="mt-2 space-y-1 text-sm">
       {% for hour in page.hours %}
       <li>{{ hour }}</li>
       {% endfor %}
     </ul>
+    <p class="mt-6 text-xs uppercase tracking-wide text-stone-400">Lunch</p>
+    <p class="mt-2 text-sm">{{ page.lunch }}</p>
+    <p class="mt-4 text-sm"><a class="underline" href="/book/{{ page.slug }}">All events</a></p>
   </header>
 
   <section class="px-6 py-8">
     <h2 class="text-lg font-semibold">{{ date_heading }}</h2>
     <p class="mt-1 text-sm text-stone-500">Times shown in {{ tz }}</p>
 
-    <form method="get" action="/book/{{ page.slug }}" class="mt-5 grid gap-3 sm:grid-cols-2">
+    <form method="get" action="/book/{{ page.slug }}/{{ page.event_slug }}" class="mt-5 grid gap-3 sm:grid-cols-2">
       <label class="block text-sm font-medium">
         Date
         <input type="date" name="date" value="{{ guest_date }}" min="{{ today }}" required class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
@@ -31,15 +34,7 @@
           {% endfor %}
         </select>
       </label>
-      <label class="block text-sm font-medium">
-        Length
-        <select name="duration" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
-          {% for minutes in durations %}
-          <option value="{{ minutes }}" {% if minutes == duration %}selected{% endif %}>{{ minutes }} min</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label class="block text-sm font-medium">
+      <label class="block text-sm font-medium sm:col-span-2">
         Where
         <select name="location" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
           {% for value, label in locations %}
@@ -50,18 +45,19 @@
       <button type="submit" class="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white sm:col-span-2">Show times</button>
     </form>
 
-    <div class="mt-4 flex gap-4 text-sm">
+    <div class="mt-4 flex flex-wrap items-center gap-4 text-sm">
       {% if prev_url %}
       <a class="text-stone-600 underline" href="{{ prev_url }}">Previous day</a>
       {% endif %}
       <a class="text-stone-600 underline" href="{{ next_url }}">Next day</a>
+      <p class="text-xs text-stone-500">Book at least 2 hours ahead.</p>
     </div>
 
     {% if slots %}
     <ul class="mt-6 grid max-h-[28rem] gap-2 overflow-y-auto pr-1">
       {% for slot in slots %}
       <li>
-        <a href="/book/{{ page.slug }}/details?start={{ slot.start | urlencode }}&amp;tz={{ tz | urlencode }}&amp;duration={{ duration }}&amp;location={{ location }}" class="block rounded-lg border border-stone-300 px-4 py-3 text-center font-medium hover:border-stone-900 hover:bg-stone-50">
+        <a href="/book/{{ page.slug }}/{{ page.event_slug }}/details?start={{ slot.start | urlencode }}&amp;tz={{ tz | urlencode }}&amp;location={{ location }}" class="block rounded-lg border border-stone-300 px-4 py-3 text-center font-medium hover:border-stone-900 hover:bg-stone-50">
           {{ slot.label }}
         </a>
       </li>

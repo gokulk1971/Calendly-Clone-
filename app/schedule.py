@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Booking, EventType, Guest, User, WeeklyWindow
+from app.models import Booking, DateBlock, EventType, Guest, User, WeeklyWindow
 from app.slots import AvailabilityRule, BusyInterval, available_slots
 
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+\Z")
@@ -23,11 +23,16 @@ CANCEL_CHOICES = (
     ("reschedule", "Need to reschedule"),
 )
 _CANCEL_LABELS = dict(CANCEL_CHOICES)
-DURATION_CHOICES = (15, 30, 60)
+DURATION_CHOICES = (15, 30, 45, 60)
 LOCATION_CHOICES = (("zoom", "Zoom"), ("meet", "Google Meet"))
 _LOCATION_LABELS = dict(LOCATION_CHOICES)
 DEFAULT_DURATION = 30
 DEFAULT_LOCATION = "zoom"
+MIN_NOTICE = timedelta(hours=2)
+MEETING_GAP = timedelta(minutes=10)
+LUNCH_START = 13 * 60
+LUNCH_END = 13 * 60 + 30
+_RESERVED_EVENT_SLUGS = {"details", "booked"}
 
 
 class UnknownHost(Exception):
@@ -47,11 +52,20 @@ class SlotUnavailable(Exception):
 @dataclass(frozen=True)
 class EventPage:
     slug: str
+    event_slug: str
     host_name: str
     host_zone: str
     title: str
     duration_minutes: int
     hours: tuple[str, ...]
+    lunch: str = ""
+
+
+@dataclass(frozen=True)
+class HostEvent:
+    slug: str
+    title: str
+    duration_minutes: int
 
 
 @dataclass(frozen=True)
@@ -85,6 +99,14 @@ class HostBooking:
     meeting_link: str = ""
     chat_status: str = "early"
     chat_open: bool = False
+    event_title: str = ""
+    event_slug: str = ""
+
+
+@dataclass(frozen=True)
+class DateBlockView:
+    id: int
+    label: str
 
 
 @dataclass(frozen=True)
@@ -93,10 +115,14 @@ class HostPage:
     name: str
     timezone: str
     title: str
+    event_slug: str
     duration_minutes: int
     days: tuple[DayHours, ...]
+    date_blocks: tuple[DateBlockView, ...]
+    events: tuple[HostEvent, ...]
     upcoming: tuple[HostBooking, ...]
     cancelled: tuple[HostBooking, ...]
+    lunch: str = "1:00 PM – 1:30 PM"
 
 
 @dataclass(frozen=True)
@@ -122,10 +148,22 @@ class SavedBooking:
     meeting_link: str
     chat_status: str
     chat_open: bool
+    event_slug: str = ""
 
 
-def event_page(session: Session, slug: str) -> EventPage | None:
-    loaded = _load(session, slug)
+def host_events(session: Session, slug: str) -> tuple[User, tuple[HostEvent, ...]] | None:
+    user = session.scalar(select(User).where(User.slug == slug))
+    if user is None:
+        return None
+    events = _active_events(session, user.id)
+    return user, tuple(
+        HostEvent(slug=event.slug, title=event.title, duration_minutes=event.duration_minutes)
+        for event in events
+    )
+
+
+def event_page(session: Session, slug: str, event_slug: str | None = None) -> EventPage | None:
+    loaded = _load(session, slug, event_slug)
     if loaded is None:
         return None
     user, event, windows = loaded
@@ -135,11 +173,13 @@ def event_page(session: Session, slug: str) -> EventPage | None:
     )
     return EventPage(
         slug=user.slug,
+        event_slug=event.slug,
         host_name=user.name,
         host_zone=user.timezone,
         title=event.title,
         duration_minutes=event.duration_minutes,
         hours=hours,
+        lunch=f"{_format_minute(LUNCH_START)} – {_format_minute(LUNCH_END)}",
     )
 
 
@@ -151,20 +191,23 @@ def open_choices(
     now: datetime | None = None,
     ignore_booking_id: int | None = None,
     duration_minutes: int | None = None,
+    event_slug: str | None = None,
+    include_removed: bool = False,
 ) -> list[SlotChoice] | None:
-    loaded = _load(session, slug)
+    loaded = _load(session, slug, event_slug, include_removed=include_removed)
     if loaded is None:
         return None
     user, event, windows = loaded
-    minutes = duration_minutes if duration_minutes is not None else DEFAULT_DURATION
+    minutes = duration_minutes if duration_minutes is not None else event.duration_minutes
     slots = available_slots(
         rules=_rules(windows),
         duration_minutes=minutes,
         guest_date=guest_date,
         host_zone=user.timezone,
         guest_zone=guest_zone,
-        busy=_busy(session, event.id, ignore_booking_id),
+        busy=_busy(session, user, guest_date, ignore_booking_id),
         now=now,
+        min_notice_minutes=int(MIN_NOTICE.total_seconds() // 60),
     )
     zone = ZoneInfo(guest_zone)
     labels = [_format_clock(slot.astimezone(zone)) for slot in slots]
@@ -185,11 +228,11 @@ def book_slot(
     guest: Guest,
     guest_timezone: str,
     start: datetime,
-    duration_minutes: int = DEFAULT_DURATION,
     location: str = DEFAULT_LOCATION,
     now: datetime | None = None,
+    event_slug: str | None = None,
 ) -> Booking:
-    loaded = _load(session, slug)
+    loaded = _load(session, slug, event_slug)
     if loaded is None:
         raise UnknownHost(slug)
 
@@ -200,9 +243,9 @@ def book_slot(
     except ZoneInfoNotFoundError as exc:
         raise FormError("Choose a valid time zone.") from exc
 
-    minutes = parse_duration(duration_minutes)
     place = parse_location(location)
     user, event, windows = loaded
+    minutes = parse_duration(event.duration_minutes)
     start_utc = start.astimezone(timezone.utc).replace(microsecond=0)
     guest_date = start_utc.astimezone(guest_zone).date()
     open_slots = available_slots(
@@ -211,8 +254,9 @@ def book_slot(
         guest_date=guest_date,
         host_zone=user.timezone,
         guest_zone=guest_zone,
-        busy=_busy(session, event.id),
+        busy=_busy(session, user, guest_date, None),
         now=now,
+        min_notice_minutes=int(MIN_NOTICE.total_seconds() // 60),
     )
     allowed = {slot.replace(microsecond=0) for slot in open_slots}
     if start_utc not in allowed:
@@ -271,6 +315,7 @@ def saved_booking(session: Session, slug: str, booking_id: int, now: datetime | 
         meeting_link=booking.meeting_link or "",
         chat_status=status,
         chat_open=status == "open",
+        event_slug=event.slug,
         calendar_url=google_calendar_url(
             title=f"{event.title} with {user.name}",
             start=booking.start_utc,
@@ -316,9 +361,9 @@ def parse_duration(raw) -> int:
     try:
         minutes = int(raw)
     except (TypeError, ValueError) as exc:
-        raise FormError("Choose a 15, 30, or 60 minute meeting.") from exc
+        raise FormError("Choose a 15, 30, 45, or 60 minute meeting.") from exc
     if minutes not in DURATION_CHOICES:
-        raise FormError("Choose a 15, 30, or 60 minute meeting.")
+        raise FormError("Choose a 15, 30, 45, or 60 minute meeting.")
     return minutes
 
 
@@ -397,17 +442,29 @@ def _guest_owns(booking: Booking, guest: Guest) -> bool:
     return booking.guest_email.lower() == guest.email.lower()
 
 
-def host_page(session: Session, slug: str, now: datetime | None = None) -> HostPage | None:
-    loaded = _load(session, slug)
-    if loaded is None:
+def host_page(
+    session: Session,
+    slug: str,
+    now: datetime | None = None,
+    event_slug: str | None = None,
+) -> HostPage | None:
+    user = session.scalar(select(User).where(User.slug == slug))
+    if user is None:
         return None
-    user, event, windows = loaded
+    events = _active_events(session, user.id)
+    loaded = _load(session, slug, event_slug) if events else None
+    if loaded is None and events:
+        loaded = _load(session, slug)
+    event = loaded[1] if loaded is not None else None
+    windows = loaded[2] if loaded is not None else []
     return _host_page(
         user,
         event,
         windows,
-        _upcoming(session, event, user.timezone, now),
-        _cancelled(session, event, user.timezone, now),
+        _date_blocks(session, user.id),
+        tuple(HostEvent(item.slug, item.title, item.duration_minutes) for item in events),
+        _upcoming(session, user, user.timezone, now),
+        _cancelled(session, user, user.timezone, now),
     )
 
 
@@ -418,16 +475,19 @@ def save_host(
     name: str,
     timezone_name: str,
     title: str,
+    duration_minutes: str | int,
     days: list[DayHours] | tuple[DayHours, ...],
+    event_slug: str | None = None,
 ) -> HostPage:
     """Replace the host profile and weekly hours. One window per open day."""
 
-    loaded = _load(session, slug)
+    loaded = _load(session, slug, event_slug)
     if loaded is None:
         raise UnknownHost(slug)
 
     cleaned_name = _clean_label(name, "Enter the host name.", 120)
     cleaned_title = _clean_label(title, "Enter a meeting title.", 160)
+    minutes = parse_duration(duration_minutes)
     try:
         ZoneInfo(timezone_name)
     except ZoneInfoNotFoundError as exc:
@@ -447,6 +507,9 @@ def save_host(
     user.name = cleaned_name
     user.timezone = timezone_name
     event.title = cleaned_title
+    event.duration_minutes = minutes
+    if not event.slug:
+        event.slug = _unique_event_slug(session, user.id, cleaned_title, event.id)
     for window in windows:
         session.delete(window)
     session.flush()
@@ -455,10 +518,170 @@ def save_host(
         for weekday, start_minute, end_minute in parsed
     ]
     session.commit()
-    saved = host_page(session, slug)
+    saved = host_page(session, slug, event_slug=event.slug)
     if saved is None:
         raise UnknownHost(slug)
     return saved
+
+
+def create_host(
+    session: Session,
+    *,
+    name: str,
+    email: str,
+    password: str,
+    timezone_name: str,
+) -> User:
+    cleaned_name = _clean_label(name, "Enter the host name.", 120)
+    cleaned_email = _clean_email(email)
+    if len(password) < 8:
+        raise FormError("Use a password of at least 8 characters.")
+    try:
+        ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError as exc:
+        raise FormError("Choose a valid time zone.") from exc
+    if session.scalar(select(User).where(User.email == cleaned_email)) is not None:
+        raise FormError("That email already has a host account.")
+    host = User(
+        name=cleaned_name,
+        slug=_unique_host_slug(session, cleaned_name),
+        timezone=timezone_name,
+        email=cleaned_email,
+        password_hash=_password_hash(password),
+    )
+    event = EventType(
+        owner=host,
+        title="30-minute meeting",
+        slug="30-minute-meeting",
+        duration_minutes=30,
+    )
+    event.windows = [
+        WeeklyWindow(weekday=weekday, start_minute=9 * 60, end_minute=17 * 60)
+        for weekday in range(5)
+    ]
+    session.add(host)
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise FormError("That email already has a host account.") from exc
+    return host
+
+
+def create_event(
+    session: Session,
+    slug: str,
+    *,
+    title: str,
+    duration_minutes: str | int,
+) -> EventType:
+    user = session.scalar(select(User).where(User.slug == slug))
+    if user is None:
+        raise UnknownHost(slug)
+    loaded = _load(session, slug)
+    windows = loaded[2] if loaded is not None else []
+    cleaned_title = _clean_label(title, "Enter an event type.", 160)
+    minutes = parse_duration(duration_minutes)
+    event = EventType(
+        user_id=user.id,
+        title=cleaned_title,
+        slug=_unique_event_slug(session, user.id, cleaned_title),
+        duration_minutes=minutes,
+    )
+    if windows:
+        event.windows = [
+            WeeklyWindow(
+                weekday=window.weekday,
+                start_minute=window.start_minute,
+                end_minute=window.end_minute,
+            )
+            for window in windows
+        ]
+    else:
+        event.windows = [
+            WeeklyWindow(weekday=weekday, start_minute=9 * 60, end_minute=17 * 60)
+            for weekday in range(5)
+        ]
+    session.add(event)
+    session.commit()
+    return event
+
+
+def remove_event(session: Session, slug: str, event_slug: str) -> HostPage:
+    """Hide an event from new bookings. Existing meetings stay booked."""
+
+    user = session.scalar(select(User).where(User.slug == slug))
+    if user is None:
+        raise UnknownHost(slug)
+    event = session.scalar(
+        select(EventType).where(
+            EventType.user_id == user.id,
+            EventType.slug == event_slug,
+            EventType.removed.is_(False),
+        )
+    )
+    if event is None:
+        raise FormError("That event is already gone.")
+    event.removed = True
+    session.commit()
+    page = host_page(session, slug)
+    if page is None:
+        raise UnknownHost(slug)
+    return page
+
+
+def add_date_block(
+    session: Session,
+    slug: str,
+    *,
+    day_value: str,
+    start: str,
+    end: str,
+) -> HostPage:
+    user = session.scalar(select(User).where(User.slug == slug))
+    if user is None:
+        raise UnknownHost(slug)
+    try:
+        day = date.fromisoformat(day_value)
+    except ValueError as exc:
+        raise FormError("Choose a date to block.") from exc
+    start_minute = _parse_hhmm(start, "Blocked time")
+    end_minute = _parse_hhmm(end, "Blocked time")
+    if end_minute <= start_minute:
+        raise FormError("Blocked time must end after it starts.")
+    zone = ZoneInfo(user.timezone)
+    block_start = datetime.combine(day, _clock(start_minute), tzinfo=zone)
+    block_end = datetime.combine(day, _clock(end_minute), tzinfo=zone)
+    if _booking_overlaps(session, user, block_start, block_end):
+        raise FormError("That time already has a meeting booked.")
+    session.add(
+        DateBlock(
+            user_id=user.id,
+            day=day,
+            start_minute=start_minute,
+            end_minute=end_minute,
+        )
+    )
+    session.commit()
+    page = host_page(session, slug)
+    if page is None:
+        raise UnknownHost(slug)
+    return page
+
+
+def remove_date_block(session: Session, slug: str, block_id: int) -> HostPage:
+    user = session.scalar(select(User).where(User.slug == slug))
+    if user is None:
+        raise UnknownHost(slug)
+    block = session.get(DateBlock, block_id)
+    if block is None or block.user_id != user.id:
+        raise FormError("That blocked time is already gone.")
+    session.delete(block)
+    session.commit()
+    page = host_page(session, slug)
+    if page is None:
+        raise UnknownHost(slug)
+    return page
 
 
 def format_when(instant: datetime, zone_name: str) -> str:
@@ -467,11 +690,23 @@ def format_when(instant: datetime, zone_name: str) -> str:
     return f"{local.strftime('%A, %B')} {local.day}, {local.year} at {clock}"
 
 
-def _load(session: Session, slug: str) -> tuple[User, EventType, list[WeeklyWindow]] | None:
+def _load(
+    session: Session,
+    slug: str,
+    event_slug: str | None = None,
+    include_removed: bool = False,
+) -> tuple[User, EventType, list[WeeklyWindow]] | None:
     user = session.scalar(select(User).where(User.slug == slug))
     if user is None:
         return None
-    event = session.scalar(select(EventType).where(EventType.user_id == user.id))
+    query = select(EventType).where(EventType.user_id == user.id)
+    if not include_removed:
+        query = query.where(EventType.removed.is_(False))
+    if event_slug:
+        query = query.where(EventType.slug == event_slug)
+    else:
+        query = query.order_by(EventType.id)
+    event = session.scalar(query)
     if event is None:
         return None
     windows = list(
@@ -482,8 +717,10 @@ def _load(session: Session, slug: str) -> tuple[User, EventType, list[WeeklyWind
 
 def _host_page(
     user: User,
-    event: EventType,
+    event: EventType | None,
     windows: list[WeeklyWindow],
+    date_blocks: list[DateBlock],
+    events: tuple[HostEvent, ...],
     upcoming: tuple[HostBooking, ...],
     cancelled: tuple[HostBooking, ...],
 ) -> HostPage:
@@ -503,9 +740,12 @@ def _host_page(
         slug=user.slug,
         name=user.name,
         timezone=user.timezone,
-        title=event.title,
-        duration_minutes=event.duration_minutes,
+        title=event.title if event is not None else "",
+        event_slug=event.slug if event is not None else "",
+        duration_minutes=event.duration_minutes if event is not None else DEFAULT_DURATION,
         days=tuple(days),
+        date_blocks=tuple(DateBlockView(block.id, _date_block_label(block)) for block in date_blocks),
+        events=events,
         upcoming=upcoming,
         cancelled=cancelled,
     )
@@ -513,15 +753,16 @@ def _host_page(
 
 def _upcoming(
     session: Session,
-    event: EventType,
+    user: User,
     host_zone: str,
     now: datetime | None,
 ) -> tuple[HostBooking, ...]:
     moment = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
+    event_ids = [event.id for event in user.event_types]
     bookings = session.scalars(
         select(Booking)
         .where(
-            Booking.event_type_id == event.id,
+            Booking.event_type_id.in_(event_ids),
             Booking.end_utc > moment,
             Booking.cancelled.is_(False),
         )
@@ -536,8 +777,9 @@ def _upcoming(
             guest_email=booking.guest_email,
             when=format_when(booking.start_utc, host_zone),
             guest_timezone=booking.guest_timezone,
+            event_title=booking.event_type.title,
             calendar_url=google_calendar_url(
-                title=f"{event.title} with {booking.guest_name}",
+                title=f"{booking.event_type.title} with {booking.guest_name}",
                 start=booking.start_utc,
                 end=booking.end_utc,
                 details=_calendar_details(
@@ -551,6 +793,7 @@ def _upcoming(
             meeting_link=booking.meeting_link or "",
             chat_status=chat_status(booking, moment),
             chat_open=chat_status(booking, moment) == "open",
+            event_slug=booking.event_type.slug,
         )
         for booking in bookings
     )
@@ -558,15 +801,16 @@ def _upcoming(
 
 def _cancelled(
     session: Session,
-    event: EventType,
+    user: User,
     host_zone: str,
     now: datetime | None,
 ) -> tuple[HostBooking, ...]:
     moment = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
+    event_ids = [event.id for event in user.event_types]
     bookings = session.scalars(
         select(Booking)
         .where(
-            Booking.event_type_id == event.id,
+            Booking.event_type_id.in_(event_ids),
             Booking.start_utc >= moment,
             Booking.cancelled.is_(True),
             Booking.cancel_reason.is_not(None),
@@ -584,6 +828,7 @@ def _cancelled(
             calendar_url="",
             cancel_reason=booking.cancel_reason or "",
             cancelled_by=_cancelled_by_label(booking.cancelled_by),
+            event_title=booking.event_type.title,
         )
         for booking in bookings
     )
@@ -631,8 +876,9 @@ def reschedule_booking(
         guest_date=guest_date,
         host_zone=user.timezone,
         guest_zone=guest_zone,
-        busy=_busy(session, event.id, booking.id),
+        busy=_busy(session, user, guest_date, booking.id),
         now=now,
+        min_notice_minutes=int(MIN_NOTICE.total_seconds() // 60),
     )
     allowed = {slot.replace(microsecond=0) for slot in open_slots}
     if start_utc not in allowed:
@@ -751,12 +997,129 @@ def _rules(windows: list[WeeklyWindow]) -> list[AvailabilityRule]:
     ]
 
 
-def _busy(session: Session, event_id: int, ignore_booking_id: int | None = None) -> list[BusyInterval]:
-    filters = [Booking.event_type_id == event_id, Booking.cancelled.is_(False)]
+def _busy(
+    session: Session,
+    user: User,
+    guest_date: date,
+    ignore_booking_id: int | None = None,
+) -> list[BusyInterval]:
+    event_ids = [event.id for event in user.event_types] or [
+        event.id
+        for event in session.scalars(select(EventType).where(EventType.user_id == user.id)).all()
+    ]
+    filters = [Booking.event_type_id.in_(event_ids), Booking.cancelled.is_(False)]
     if ignore_booking_id is not None:
         filters.append(Booking.id != ignore_booking_id)
     bookings = session.scalars(select(Booking).where(*filters)).all()
-    return [BusyInterval(start=booking.start_utc, end=booking.end_utc) for booking in bookings]
+    busy = [
+        BusyInterval(start=booking.start_utc - MEETING_GAP, end=booking.end_utc + MEETING_GAP)
+        for booking in bookings
+    ]
+    busy.extend(_block_busy(session, user, guest_date))
+    return busy
+
+
+def _block_busy(session: Session, user: User, guest_date: date) -> list[BusyInterval]:
+    zone = ZoneInfo(user.timezone)
+    busy: list[BusyInterval] = []
+    day = guest_date - timedelta(days=3)
+    last = guest_date + timedelta(days=3)
+    blocks = {block.day: [] for block in _date_blocks(session, user.id)}
+    for block in _date_blocks(session, user.id):
+        blocks.setdefault(block.day, []).append(block)
+    while day <= last:
+        busy.append(
+            BusyInterval(
+                start=datetime.combine(day, _clock(LUNCH_START), tzinfo=zone),
+                end=datetime.combine(day, _clock(LUNCH_END), tzinfo=zone),
+            )
+        )
+        for block in blocks.get(day, []):
+            start = datetime.combine(day, _clock(block.start_minute), tzinfo=zone)
+            end = datetime.combine(day, _clock(block.end_minute), tzinfo=zone)
+            if end > start:
+                busy.append(BusyInterval(start=start, end=end))
+        day += timedelta(days=1)
+    return busy
+
+
+def _date_blocks(session: Session, user_id: int) -> list[DateBlock]:
+    return list(
+        session.scalars(
+            select(DateBlock).where(DateBlock.user_id == user_id).order_by(DateBlock.day, DateBlock.start_minute)
+        ).all()
+    )
+
+
+def _date_block_label(block: DateBlock) -> str:
+    return (
+        f"{block.day.strftime('%A, %B')} {block.day.day}, {block.day.year} · "
+        f"{_format_minute(block.start_minute)} – {_format_minute(block.end_minute)}"
+    )
+
+
+def _active_events(session: Session, user_id: int) -> list[EventType]:
+    return list(
+        session.scalars(
+            select(EventType)
+            .where(EventType.user_id == user_id, EventType.removed.is_(False))
+            .order_by(EventType.id)
+        ).all()
+    )
+
+
+def _booking_overlaps(session: Session, user: User, start: datetime, end: datetime) -> bool:
+    event_ids = [event.id for event in user.event_types]
+    if not event_ids:
+        return False
+    bookings = session.scalars(
+        select(Booking).where(Booking.event_type_id.in_(event_ids), Booking.cancelled.is_(False))
+    ).all()
+    start_utc = start.astimezone(timezone.utc)
+    end_utc = end.astimezone(timezone.utc)
+    return any(booking.start_utc < end_utc and booking.end_utc > start_utc for booking in bookings)
+
+
+def _unique_host_slug(session: Session, name: str) -> str:
+    base = _slugify(name)
+    candidate = base
+    suffix = 2
+    while session.scalar(select(User).where(User.slug == candidate)) is not None:
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+def _unique_event_slug(
+    session: Session,
+    user_id: int,
+    title: str,
+    ignore_id: int | None = None,
+) -> str:
+    base = _slugify(title)
+    if base in _RESERVED_EVENT_SLUGS:
+        base = f"{base}-event"
+    candidate = base
+    suffix = 2
+    while True:
+        query = select(EventType).where(EventType.user_id == user_id, EventType.slug == candidate)
+        found = session.scalar(query)
+        if found is None or found.id == ignore_id:
+            return candidate
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+
+
+def _slugify(value: str) -> str:
+    cleaned = "".join(char.lower() if char.isalnum() else "-" for char in value)
+    slug = "-".join(part for part in cleaned.split("-") if part)
+    return slug[:80] or "meeting"
+
+
+def _password_hash(password: str) -> str:
+    from app.auth import hash_password
+
+    return hash_password(password)
 
 
 def _clock(minute: int) -> time:

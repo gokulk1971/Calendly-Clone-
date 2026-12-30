@@ -31,9 +31,15 @@ from app.schedule import (
     HostPage,
     SlotUnavailable,
     UnknownHost,
+    add_date_block,
     book_slot,
     cancel_booking,
+    create_event,
+    create_host,
+    remove_date_block,
+    remove_event,
     event_page,
+    host_events,
     format_when,
     CANCEL_CHOICES,
     DEFAULT_DURATION,
@@ -45,7 +51,6 @@ from app.schedule import (
     host_calendar_url,
     host_page,
     open_choices,
-    parse_duration,
     parse_location,
     reschedule_booking,
     resolve_cancel_reason,
@@ -53,7 +58,7 @@ from app.schedule import (
     save_meeting_link,
     saved_booking,
 )
-from app.seed import GUEST_EMAIL, GUEST_PASSWORD, HOST_EMAIL, HOST_PASSWORD, SEED_SLUG
+from app.seed import GUEST_EMAIL, GUEST_PASSWORD, HOST_EMAIL, HOST_PASSWORD, SEED_SLUG, seeded_slug
 
 def _nav_context(request: Request) -> dict:
     session = session_factory()()
@@ -63,9 +68,9 @@ def _nav_context(request: Request) -> dict:
         return {
             "nav_guest": _guest(request, session),
             "nav_host": _host(request, session),
-            "nav_book_url": f"/book/{SEED_SLUG}",
-            "nav_on_booking_page": len(parts) == 3 and parts[1] == "book" and bool(parts[2]),
-            "nav_on_host_page": len(parts) == 3 and parts[1] == "host" and parts[2] not in {"", "login"},
+            "nav_book_url": f"/book/{seeded_slug(session)}",
+            "nav_on_booking_page": len(parts) >= 3 and parts[1] == "book" and bool(parts[2]),
+            "nav_on_host_page": len(parts) == 3 and parts[1] == "host" and parts[2] not in {"", "login", "register"},
         }
     finally:
         session.close()
@@ -101,26 +106,59 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="TimeKnot", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def redirect_renamed_seed_host(request: Request, call_next):
+    path = request.url.path
+    current = _current_seed_slug()
+    if current != SEED_SLUG:
+        for prefix in ("/book", "/host"):
+            old = f"{prefix}/{SEED_SLUG}"
+            if path == old or path.startswith(f"{old}/"):
+                target = f"{prefix}/{current}{path[len(old):]}"
+                if request.url.query:
+                    target = f"{target}?{request.url.query}"
+                return RedirectResponse(target, status_code=307)
+    return await call_next(request)
+
+
 @app.get("/")
 def home(request: Request):
     return TEMPLATES.TemplateResponse(
         request,
         "home.html",
-        {"book_url": f"/book/{SEED_SLUG}"},
+        {"book_url": f"/book/{_current_seed_slug()}"},
     )
 
 
 @app.get("/book/{slug}")
+def book_events_page(request: Request, slug: str, session: Session = Depends(get_db)):
+    loaded = host_events(session, slug)
+    if loaded is None:
+        raise HTTPException(status_code=404, detail="No scheduling page for that link.")
+    if _guest(request, session) is None:
+        nxt = request.url.path
+        if request.url.query:
+            nxt = f"{nxt}?{request.url.query}"
+        return RedirectResponse(f"/client/login?{urlencode({'next': nxt})}", status_code=303)
+    user, events = loaded
+    return TEMPLATES.TemplateResponse(
+        request,
+        "events.html",
+        {"host_name": user.name, "slug": user.slug, "events": events},
+    )
+
+
+@app.get("/book/{slug}/{event_slug}")
 def book_page(
     request: Request,
     slug: str,
+    event_slug: str,
     date_value: str | None = Query(default=None, alias="date"),
     tz: str | None = Query(default=None),
-    duration: str | None = Query(default=None),
     location: str | None = Query(default=None),
     session: Session = Depends(get_db),
 ):
-    page = event_page(session, slug)
+    page = event_page(session, slug, event_slug)
     if page is None:
         raise HTTPException(status_code=404, detail="No scheduling page for that link.")
     if _guest(request, session) is None:
@@ -133,11 +171,10 @@ def book_page(
     guest_date = _date_or_400(date_value, zone)
     today = datetime.now(zone).date()
     try:
-        minutes = parse_duration(duration or DEFAULT_DURATION)
         place = parse_location(location or DEFAULT_LOCATION)
     except FormError as exc:
         raise HTTPException(status_code=400, detail=exc.message) from exc
-    choices = open_choices(session, slug, guest_date, str(zone), duration_minutes=minutes)
+    choices = open_choices(session, slug, guest_date, str(zone), event_slug=event_slug)
     return TEMPLATES.TemplateResponse(
         request,
         "book.html",
@@ -149,48 +186,45 @@ def book_page(
             "today": today.isoformat(),
             "tz": str(zone),
             "zones": _zone_options(str(zone)),
-            "duration": minutes,
-            "durations": DURATION_CHOICES,
             "location": place,
             "locations": LOCATION_CHOICES,
             "slots": choices,
-            "prev_url": _book_link(slug, guest_date - timedelta(days=1), str(zone), minutes, place) if guest_date > today else None,
-            "next_url": _book_link(slug, guest_date + timedelta(days=1), str(zone), minutes, place),
+            "prev_url": _book_link(slug, event_slug, guest_date - timedelta(days=1), str(zone), place) if guest_date > today else None,
+            "next_url": _book_link(slug, event_slug, guest_date + timedelta(days=1), str(zone), place),
         },
     )
 
 
-@app.get("/book/{slug}/details")
+@app.get("/book/{slug}/{event_slug}/details")
 def details_page(
     request: Request,
     slug: str,
+    event_slug: str,
     start: str = Query(),
     tz: str = Query(),
-    duration: str | None = Query(default=None),
     location: str | None = Query(default=None),
     session: Session = Depends(get_db),
 ):
-    page = event_page(session, slug)
+    page = event_page(session, slug, event_slug)
     if page is None:
         raise HTTPException(status_code=404, detail="No scheduling page for that link.")
     guest = _guest(request, session)
     if guest is None:
-        nxt = f"/book/{slug}/details?{urlencode({'start': start, 'tz': tz, 'duration': duration or DEFAULT_DURATION, 'location': location or DEFAULT_LOCATION})}"
+        nxt = f"/book/{slug}/{event_slug}/details?{urlencode({'start': start, 'tz': tz, 'location': location or DEFAULT_LOCATION})}"
         return RedirectResponse(f"/client/login?{urlencode({'next': nxt})}", status_code=303)
     try:
         start_at = _parse_start(start)
         zone = ZoneInfo(tz)
-        minutes = parse_duration(duration or DEFAULT_DURATION)
         place = parse_location(location or DEFAULT_LOCATION)
     except (FormError, ZoneInfoNotFoundError) as exc:
         message = exc.message if isinstance(exc, FormError) else "Choose a valid time zone."
         return _details(
             request, page, guest, start, tz, None, None, message, 400, show_form=False,
-            duration=DEFAULT_DURATION, location=DEFAULT_LOCATION,
+            duration=page.duration_minutes, location=DEFAULT_LOCATION,
         )
 
     choices = open_choices(
-        session, slug, start_at.astimezone(zone).date(), str(zone), duration_minutes=minutes
+        session, slug, start_at.astimezone(zone).date(), str(zone), event_slug=event_slug
     )
     still_open = any(choice.start == start_at.isoformat() for choice in choices or [])
     error = None if still_open else "That time is no longer available."
@@ -205,22 +239,22 @@ def details_page(
         error,
         200 if still_open else 409,
         show_form=still_open,
-        duration=minutes,
+        duration=page.duration_minutes,
         location=place,
     )
 
 
-@app.post("/book/{slug}")
+@app.post("/book/{slug}/{event_slug}")
 def create_booking(
     request: Request,
     slug: str,
+    event_slug: str,
     guest_timezone: str = Form(),
     start: str = Form(),
-    duration: str = Form(default=str(DEFAULT_DURATION)),
     location: str = Form(default=DEFAULT_LOCATION),
     session: Session = Depends(get_db),
 ):
-    page = event_page(session, slug)
+    page = event_page(session, slug, event_slug)
     if page is None:
         raise HTTPException(status_code=404, detail="No scheduling page for that link.")
     guest = _guest(request, session)
@@ -230,13 +264,12 @@ def create_booking(
     try:
         start_at = _parse_start(start)
         zone = ZoneInfo(guest_timezone)
-        minutes = parse_duration(duration)
         place = parse_location(location)
     except (FormError, ZoneInfoNotFoundError) as exc:
         message = exc.message if isinstance(exc, FormError) else "Choose a valid time zone."
         return _details(
             request, page, guest, start, guest_timezone, None, None, message, 400, show_form=False,
-            duration=DEFAULT_DURATION, location=DEFAULT_LOCATION,
+            duration=page.duration_minutes, location=DEFAULT_LOCATION,
         )
 
     guest_when = format_when(start_at, str(zone))
@@ -248,8 +281,8 @@ def create_booking(
             guest=guest,
             guest_timezone=str(zone),
             start=start_at,
-            duration_minutes=minutes,
             location=place,
+            event_slug=event_slug,
         )
     except FormError as exc:
         return _details(
@@ -263,7 +296,7 @@ def create_booking(
             exc.message,
             400,
             show_form=True,
-            duration=minutes,
+            duration=page.duration_minutes,
             location=place,
         )
     except (SlotUnavailable, UnknownHost):
@@ -278,7 +311,7 @@ def create_booking(
             "That time is no longer available.",
             409,
             show_form=False,
-            duration=minutes,
+            duration=page.duration_minutes,
             location=place,
         )
 
@@ -294,11 +327,11 @@ def host_login_page(request: Request, next: str | None = Query(default=None)):
             "role": "host",
             "title": "Host login",
             "action": "/host/login",
-            "next": safe_next(next, f"/host/{SEED_SLUG}"),
+            "next": safe_next(next, f"/host/{_current_seed_slug()}"),
             "error": None,
             "email": HOST_EMAIL,
             "hint": f"Seeded host: {HOST_EMAIL} / {HOST_PASSWORD}",
-            "register_url": None,
+            "register_url": "/host/register",
         },
     )
 
@@ -312,7 +345,7 @@ def host_login(
     session: Session = Depends(get_db),
 ):
     host = session.scalar(select(User).where(User.email == email.strip().lower()))
-    destination = safe_next(next, f"/host/{SEED_SLUG}")
+    destination = safe_next(next, f"/host/{_current_seed_slug()}")
     if host is None or not verify_password(password, host.password_hash):
         return TEMPLATES.TemplateResponse(
             request,
@@ -325,11 +358,66 @@ def host_login(
                 "error": "Email or password is wrong.",
                 "email": email,
                 "hint": f"Seeded host: {HOST_EMAIL} / {HOST_PASSWORD}",
-                "register_url": None,
+                "register_url": "/host/register",
             },
             status_code=401,
         )
     response = RedirectResponse(destination if destination.startswith("/host/") else f"/host/{host.slug}", status_code=303)
+    set_session(response, "host", host.id)
+    return response
+
+
+@app.get("/host/register")
+def host_register_page(request: Request, next: str | None = Query(default=None)):
+    return TEMPLATES.TemplateResponse(
+        request,
+        "host_register.html",
+        {
+            "next": safe_next(next, ""),
+            "error": None,
+            "name": "",
+            "email": "",
+            "timezone": "Asia/Kolkata",
+            "zones": list(GUEST_ZONES),
+        },
+    )
+
+
+@app.post("/host/register")
+def host_register(
+    request: Request,
+    name: str = Form(),
+    email: str = Form(),
+    password: str = Form(),
+    timezone_name: str = Form(alias="host_timezone"),
+    next: str = Form(default=""),
+    session: Session = Depends(get_db),
+):
+    destination = safe_next(next, "")
+    try:
+        host = create_host(
+            session,
+            name=name,
+            email=email,
+            password=password,
+            timezone_name=timezone_name,
+        )
+    except FormError as exc:
+        return TEMPLATES.TemplateResponse(
+            request,
+            "host_register.html",
+            {
+                "next": destination,
+                "error": exc.message,
+                "name": name,
+                "email": email,
+                "timezone": timezone_name,
+                "zones": _zone_options(timezone_name),
+            },
+            status_code=400,
+        )
+    target = destination if destination.startswith("/host/") else f"/host/{host.slug}"
+    response = RedirectResponse(target, status_code=303)
     set_session(response, "host", host.id)
     return response
 
@@ -346,12 +434,13 @@ def host_dashboard(
     request: Request,
     slug: str,
     saved: str | None = Query(default=None),
+    event: str | None = Query(default=None),
     session: Session = Depends(get_db),
 ):
     gate = _host_gate(request, session, slug)
     if gate is not None:
         return gate
-    page = host_page(session, slug)
+    page = host_page(session, slug, event_slug=event)
     if page is None:
         raise HTTPException(status_code=404, detail="No host for that link.")
     return _host_response(request, page, saved == "1", None)
@@ -362,19 +451,22 @@ async def save_host_page(request: Request, slug: str, session: Session = Depends
     gate = _host_gate(request, session, slug)
     if gate is not None:
         return gate
-    current = host_page(session, slug)
+    form = await request.form()
+    event_slug = str(form.get("event_slug") or "")
+    current = host_page(session, slug, event_slug=event_slug or None)
     if current is None:
         raise HTTPException(status_code=404, detail="No host for that link.")
 
-    form = await request.form()
     try:
         page = save_host(
             session,
             slug,
-            name=str(form.get("host_name") or ""),
+            name=str(form.get("host_name") or current.name),
             timezone_name=str(form.get("host_timezone") or ""),
-            title=str(form.get("title") or ""),
+            title=str(form.get("title") or current.title),
+            duration_minutes=str(form.get("duration_minutes") or current.duration_minutes),
             days=_day_hours(form),
+            event_slug=event_slug or current.event_slug,
         )
     except FormError as exc:
         draft = _draft_page(current, form)
@@ -382,7 +474,97 @@ async def save_host_page(request: Request, slug: str, session: Session = Depends
     except UnknownHost as exc:
         raise HTTPException(status_code=404, detail="No host for that link.") from exc
 
-    return RedirectResponse(f"/host/{page.slug}?saved=1", status_code=303)
+    return RedirectResponse(f"/host/{page.slug}?saved=1&event={page.event_slug}", status_code=303)
+
+
+@app.post("/host/{slug}/events")
+async def add_host_event(request: Request, slug: str, session: Session = Depends(get_db)):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    form = await request.form()
+    try:
+        event = create_event(
+            session,
+            slug,
+            title=str(form.get("title") or ""),
+            duration_minutes=str(form.get("duration_minutes") or DEFAULT_DURATION),
+        )
+    except FormError as exc:
+        page = host_page(session, slug)
+        if page is None:
+            raise HTTPException(status_code=404, detail="No host for that link.") from exc
+        return _host_response(request, page, False, exc.message, status_code=400)
+    except UnknownHost as exc:
+        raise HTTPException(status_code=404, detail="No host for that link.") from exc
+    return RedirectResponse(f"/host/{slug}?event={event.slug}", status_code=303)
+
+
+@app.post("/host/{slug}/events/{event_slug}/remove")
+def remove_host_event(request: Request, slug: str, event_slug: str, session: Session = Depends(get_db)):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    try:
+        page = remove_event(session, slug, event_slug)
+    except FormError as exc:
+        current = host_page(session, slug)
+        if current is None:
+            raise HTTPException(status_code=404, detail="No host for that link.") from exc
+        return _host_response(request, current, False, exc.message, status_code=400)
+    except UnknownHost as exc:
+        raise HTTPException(status_code=404, detail="No host for that link.") from exc
+    target = f"/host/{slug}"
+    if page.event_slug:
+        target = f"{target}?event={page.event_slug}"
+    return RedirectResponse(target, status_code=303)
+
+
+@app.post("/host/{slug}/blocks")
+async def add_host_block(request: Request, slug: str, session: Session = Depends(get_db)):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    form = await request.form()
+    current = host_page(session, slug, event_slug=str(form.get("event_slug") or "") or None)
+    if current is None:
+        raise HTTPException(status_code=404, detail="No host for that link.")
+    try:
+        page = add_date_block(
+            session,
+            slug,
+            day_value=str(form.get("block_date") or ""),
+            start=str(form.get("block_start") or ""),
+            end=str(form.get("block_end") or ""),
+        )
+    except FormError as exc:
+        return _host_response(request, current, False, None, status_code=400, block_error=exc.message)
+    except UnknownHost as exc:
+        raise HTTPException(status_code=404, detail="No host for that link.") from exc
+    target = f"/host/{slug}?saved=1"
+    if page.event_slug:
+        target = f"{target}&event={page.event_slug}"
+    return RedirectResponse(target, status_code=303)
+
+
+@app.post("/host/{slug}/blocks/{block_id}/remove")
+def remove_host_block(request: Request, slug: str, block_id: int, session: Session = Depends(get_db)):
+    gate = _host_gate(request, session, slug)
+    if gate is not None:
+        return gate
+    try:
+        page = remove_date_block(session, slug, block_id)
+    except FormError as exc:
+        current = host_page(session, slug)
+        if current is None:
+            raise HTTPException(status_code=404, detail="No host for that link.") from exc
+        return _host_response(request, current, False, None, status_code=400, block_error=exc.message)
+    except UnknownHost as exc:
+        raise HTTPException(status_code=404, detail="No host for that link.") from exc
+    target = f"/host/{slug}"
+    if page.event_slug:
+        target = f"{target}?event={page.event_slug}"
+    return RedirectResponse(target, status_code=303)
 
 
 @app.get("/host/{slug}/bookings/{booking_id}/cancel")
@@ -1447,6 +1629,8 @@ def _reschedule_page(
         str(zone),
         ignore_booking_id=booking.id,
         duration_minutes=booking.duration_minutes,
+        event_slug=booking.event_slug,
+        include_removed=True,
     )
     params_base = {"tz": str(zone)}
     prev_url = None
@@ -1517,6 +1701,8 @@ def _reschedule_confirm(
         str(zone),
         ignore_booking_id=booking.id,
         duration_minutes=booking.duration_minutes,
+        event_slug=booking.event_slug,
+        include_removed=True,
     )
     still_open = any(choice.start == start_at.isoformat() for choice in choices or [])
     page_error = error
@@ -1600,25 +1786,42 @@ def _details(
             "duration": duration,
             "location": location,
             "location_label": dict(LOCATION_CHOICES).get(location, location),
-            "back_url": _book_link(page.slug, None, tz, duration, location),
+            "back_url": _book_link(page.slug, page.event_slug, None, tz, location),
         },
         status_code=status_code,
     )
 
 
-def _host_response(request, page: HostPage, saved: bool, error: str | None, status_code: int = 200):
+def _host_response(
+    request,
+    page: HostPage,
+    saved: bool,
+    error: str | None,
+    status_code: int = 200,
+    block_error: str | None = None,
+):
     return TEMPLATES.TemplateResponse(
         request,
         "host.html",
         {
             "page": page,
             "zones": _zone_options(page.timezone),
+            "durations": DURATION_CHOICES,
             "public_url": str(request.base_url).rstrip("/") + f"/book/{page.slug}",
             "saved": saved,
             "error": error,
+            "block_error": block_error,
         },
         status_code=status_code,
     )
+
+
+def _current_seed_slug() -> str:
+    session = session_factory()()
+    try:
+        return seeded_slug(session)
+    finally:
+        session.close()
 
 
 def _host_gate(request: Request, session: Session, slug: str):
@@ -1627,7 +1830,8 @@ def _host_gate(request: Request, session: Session, slug: str):
         nxt = f"/host/{slug}"
         return RedirectResponse(f"/host/login?{urlencode({'next': nxt})}", status_code=303)
     if host.slug != slug:
-        if event_page(session, slug) is None:
+        other = session.scalar(select(User).where(User.slug == slug))
+        if other is None:
             raise HTTPException(status_code=404, detail="No host for that link.")
         return RedirectResponse(f"/host/{host.slug}", status_code=303)
     return None
@@ -1674,27 +1878,38 @@ def _day_hours(form) -> list[DayHours]:
 def _draft_page(current: HostPage, form) -> HostPage:
     return HostPage(
         slug=current.slug,
-        name=str(form.get("host_name") or ""),
+        name=str(form.get("host_name") or current.name),
         timezone=str(form.get("host_timezone") or current.timezone),
-        title=str(form.get("title") or ""),
-        duration_minutes=current.duration_minutes,
+        title=str(form.get("title") or current.title),
+        event_slug=current.event_slug,
+        duration_minutes=_draft_duration(form.get("duration_minutes"), current.duration_minutes),
         days=tuple(_day_hours(form)),
+        date_blocks=current.date_blocks,
+        events=current.events,
         upcoming=current.upcoming,
         cancelled=current.cancelled,
     )
 
 
+def _draft_duration(raw, fallback: int) -> int:
+    try:
+        minutes = int(raw)
+    except (TypeError, ValueError):
+        return fallback
+    return minutes if minutes in DURATION_CHOICES else fallback
+
+
 def _book_link(
     slug: str,
+    event_slug: str,
     guest_date: date | None,
     tz: str,
-    duration: int = DEFAULT_DURATION,
     location: str = DEFAULT_LOCATION,
 ) -> str:
-    params = {"tz": tz, "duration": str(duration), "location": location}
+    params = {"tz": tz, "location": location}
     if guest_date is not None:
         params["date"] = guest_date.isoformat()
-    return f"/book/{slug}?{urlencode(params)}"
+    return f"/book/{slug}/{event_slug}?{urlencode(params)}"
 
 
 def _zone_or_400(raw: str | None, *, fallback: str) -> ZoneInfo:

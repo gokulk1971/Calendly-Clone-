@@ -131,6 +131,29 @@ def test_partial_overlap_blocks_the_slot() -> None:
     assert nine not in remaining
 
 
+def test_slots_inside_the_notice_window_are_removed() -> None:
+    rules = [AvailabilityRule(weekday=3, start=time(9, 0), end=time(12, 0))]
+    guest_date = date(2026, 1, 15)
+    open_slots = available_slots(
+        rules=rules,
+        duration_minutes=60,
+        guest_date=guest_date,
+        host_zone=NY,
+        guest_zone=NY,
+        now=PAST,
+    )
+    remaining = available_slots(
+        rules=rules,
+        duration_minutes=60,
+        guest_date=guest_date,
+        host_zone=NY,
+        guest_zone=NY,
+        now=open_slots[0] - timedelta(hours=1),
+        min_notice_minutes=120,
+    )
+    assert remaining == open_slots[1:]
+
+
 def test_slots_that_already_started_are_removed() -> None:
     rules = [AvailabilityRule(weekday=3, start=time(9, 0), end=time(12, 0))]
     guest_date = date(2026, 1, 15)

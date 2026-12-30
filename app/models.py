@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import ForeignKey, Index, String, text
+from sqlalchemy import Date, ForeignKey, Index, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base, UtcDateTime
@@ -19,15 +19,20 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(200))
 
     event_types: Mapped[list[EventType]] = relationship(back_populates="owner")
+    blocks: Mapped[list["BlockedWindow"]] = relationship(back_populates="owner")
+    date_blocks: Mapped[list["DateBlock"]] = relationship(back_populates="owner")
 
 
 class EventType(Base):
     __tablename__ = "event_types"
+    __table_args__ = (Index("uq_event_type_host_slug", "user_id", "slug", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     title: Mapped[str] = mapped_column(String(160))
+    slug: Mapped[str] = mapped_column(String(80), default="")
     duration_minutes: Mapped[int]
+    removed: Mapped[bool] = mapped_column(default=False)
 
     owner: Mapped[User] = relationship(back_populates="event_types")
     windows: Mapped[list[WeeklyWindow]] = relationship(back_populates="event_type")
@@ -46,6 +51,35 @@ class WeeklyWindow(Base):
     end_minute: Mapped[int]
 
     event_type: Mapped[EventType] = relationship(back_populates="windows")
+
+
+class BlockedWindow(Base):
+    """A weekly host-local block, such as lunch, that no event can use."""
+
+    __tablename__ = "blocked_windows"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    weekday: Mapped[int]
+    start_minute: Mapped[int]
+    end_minute: Mapped[int]
+    label: Mapped[str] = mapped_column(String(80), default="Lunch")
+
+    owner: Mapped[User] = relationship(back_populates="blocks")
+
+
+class DateBlock(Base):
+    """A host-local block on one calendar day."""
+
+    __tablename__ = "date_blocks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    day: Mapped[date] = mapped_column(Date)
+    start_minute: Mapped[int]
+    end_minute: Mapped[int]
+
+    owner: Mapped[User] = relationship(back_populates="date_blocks")
 
 
 class Guest(Base):

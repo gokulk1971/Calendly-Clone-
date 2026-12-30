@@ -23,7 +23,7 @@
   </form>
 
   {% if register_url %}
-  <p class="mt-4 text-sm text-stone-600">No account yet? <a class="underline" href="{{ register_url }}">Create a client account</a></p>
+  <p class="mt-4 text-sm text-stone-600">No account yet? <a class="underline" href="{{ register_url }}">{% if role == "host" %}Create a host account{% else %}Create a client account{% endif %}</a></p>
   {% endif %}
 </article>
 {% endblock %}

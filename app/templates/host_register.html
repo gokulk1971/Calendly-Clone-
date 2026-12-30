@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Create a host account · TimeKnot{% endblock %}
+{% block body %}
+<article class="mx-auto max-w-md rounded-2xl bg-white px-6 py-8 shadow-sm ring-1 ring-stone-200">
+  <h1 class="text-2xl font-semibold tracking-tight">Create a host account</h1>
+  <p class="mt-2 text-sm text-stone-500">Share a booking link, set your hours, and add the events clients can book.</p>
+
+  {% if error %}
+  <p class="mt-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">{{ error }}</p>
+  {% endif %}
+
+  <form method="post" action="/host/register" class="mt-6 space-y-4">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label class="block text-sm font-medium">
+      Name
+      <input name="name" value="{{ name }}" required maxlength="120" autocomplete="name" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+    </label>
+    <label class="block text-sm font-medium">
+      Email
+      <input name="email" type="email" value="{{ email }}" required maxlength="200" autocomplete="email" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+    </label>
+    <label class="block text-sm font-medium">
+      Password
+      <input name="password" type="password" required minlength="8" autocomplete="new-password" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+    </label>
+    <label class="block text-sm font-medium">
+      Time zone
+      <select name="host_timezone" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+        {% for zone in zones %}
+        <option value="{{ zone }}" {% if zone == timezone %}selected{% endif %}>{{ zone }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit" class="w-full rounded-lg bg-stone-900 px-4 py-3 text-sm font-medium text-white">Create account</button>
+  </form>
+
+  <p class="mt-4 text-sm text-stone-600">Already registered? <a class="underline" href="/host/login">Sign in</a></p>
+</article>
+{% endblock %}

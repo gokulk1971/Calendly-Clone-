@@ -48,10 +48,10 @@ def _login_host(client: TestClient) -> None:
 
 def _book(client: TestClient) -> tuple[str, str]:
     day = _thursday()
-    page = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+    page = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
     start = _slot_starts(page.text)[0]
     booked = client.post(
-        "/book/alex",
+        "/book/alex/30-minute-meeting",
         data={"guest_timezone": "America/New_York", "start": start},
         follow_redirects=False,
     )
@@ -75,7 +75,7 @@ def test_host_cancel_makes_the_slot_available_again(tmp_path, monkeypatch) -> No
     with _client(tmp_path, monkeypatch) as client:
         _login_guest(client)
         day, start = _book(client)
-        taken = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+        taken = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
         assert start not in _slot_starts(taken.text)
 
         _login_host(client)
@@ -101,11 +101,11 @@ def test_host_cancel_makes_the_slot_available_again(tmp_path, monkeypatch) -> No
         _login_guest(client)
         guest_list = client.get("/client/bookings")
         assert "Cancelled by host. Reason: Schedule conflict" in guest_list.text
-        open_again = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+        open_again = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
         assert start in _slot_starts(open_again.text)
 
         again = client.post(
-            "/book/alex",
+            "/book/alex/30-minute-meeting",
             data={"guest_timezone": "America/New_York", "start": start},
             follow_redirects=False,
         )
@@ -144,7 +144,7 @@ def test_guest_can_cancel_their_own_meeting(tmp_path, monkeypatch) -> None:
         assert "Cancelled by client. Reason: Feeling unwell" in dashboard.text
         _login_guest(client)
 
-        open_again = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+        open_again = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
         assert start in _slot_starts(open_again.text)
 
 
@@ -161,7 +161,8 @@ def test_client_can_reschedule_to_another_open_time(tmp_path, monkeypatch) -> No
         )
         assert page.status_code == 200
         assert start in _slot_starts(page.text)
-        new_start = next(slot for slot in _slot_starts(page.text) if slot != start)
+        later = [slot for slot in _slot_starts(page.text) if slot != start]
+        new_start = later[2]
         confirm = client.get(
             f"/client/bookings/{booking_id.group(1)}/reschedule/details",
             params={"start": new_start, "tz": "America/New_York"},
@@ -174,7 +175,7 @@ def test_client_can_reschedule_to_another_open_time(tmp_path, monkeypatch) -> No
             follow_redirects=False,
         )
         assert moved.status_code == 303
-        open_page = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+        open_page = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
         assert start in _slot_starts(open_page.text)
         assert new_start not in _slot_starts(open_page.text)
         updated = client.get("/client/bookings")
@@ -212,16 +213,15 @@ def test_host_sends_the_meeting_link_the_client_asked_for(tmp_path, monkeypatch)
         _login_guest(client)
         day = _thursday()
         page = client.get(
-            "/book/alex",
-            params={"date": day, "tz": "America/New_York", "duration": "60", "location": "meet"},
+            "/book/alex/30-minute-meeting",
+            params={"date": day, "tz": "America/New_York", "location": "meet"},
         )
         start = _slot_starts(page.text)[0]
         booked = client.post(
-            "/book/alex",
+            "/book/alex/30-minute-meeting",
             data={
                 "guest_timezone": "America/New_York",
                 "start": start,
-                "duration": "60",
                 "location": "meet",
             },
             follow_redirects=True,
@@ -233,7 +233,7 @@ def test_host_sends_the_meeting_link_the_client_asked_for(tmp_path, monkeypatch)
         dashboard = client.get("/host/alex")
         booking_id = re.search(r"/host/alex/bookings/(\d+)/link", dashboard.text)
         assert booking_id is not None
-        assert "60 min" in dashboard.text
+        assert "30 min" in dashboard.text
         assert "Google Meet" in dashboard.text
         sent = client.post(
             f"/host/alex/bookings/{booking_id.group(1)}/link",
@@ -323,5 +323,56 @@ def test_guest_can_register_and_book(tmp_path, monkeypatch) -> None:
         confirmation = client.get("/client/bookings")
         assert "Riya Shah" in confirmation.text
         assert "30-minute meeting" in confirmation.text
-        taken = client.get("/book/alex", params={"date": day, "tz": "America/New_York"})
+        taken = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
         assert start not in _slot_starts(taken.text)
+
+
+def test_host_can_register_and_open_the_dashboard(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        created = client.post(
+            "/host/register",
+            data={
+                "name": "Priya Shah",
+                "email": "priya@example.com",
+                "password": "host-pass-123",
+                "host_timezone": "Asia/Kolkata",
+            },
+            follow_redirects=False,
+        )
+        assert created.status_code == 303
+        assert created.headers["location"] == "/host/priya-shah"
+        dashboard = client.get("/host/priya-shah")
+        assert dashboard.status_code == 200
+        assert "Priya Shah" in dashboard.text
+        assert "Add event" in dashboard.text
+        events = client.get("/book/priya-shah", follow_redirects=False)
+        assert events.status_code == 303
+
+
+def test_login_cookie_ends_with_the_browser_session(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        host = client.post(
+            "/host/login",
+            data={"email": HOST_EMAIL, "password": HOST_PASSWORD, "next": "/host/alex"},
+            follow_redirects=False,
+        )
+        guest = client.post(
+            "/client/login",
+            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/client/bookings"},
+            follow_redirects=False,
+        )
+        for response, name in ((host, "scheduler_host"), (guest, "scheduler_guest")):
+            cookies = response.headers.get_list("set-cookie")
+            session_cookie = next(cookie for cookie in cookies if cookie.startswith(f"{name}=") and "Max-Age=0" not in cookie)
+            assert "Max-Age" not in session_cookie
+            assert "Expires" not in session_cookie
+
+
+def test_a_restart_ends_the_signed_in_session(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        _login_host(client)
+        assert client.get("/host/alex").status_code == 200
+        monkeypatch.setattr("app.auth.BOOT_ID", "restarted")
+        locked = client.get("/host/alex", follow_redirects=False)
+        assert locked.status_code == 303
+        assert locked.headers["location"].startswith("/host/login")
