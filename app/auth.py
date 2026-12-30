@@ -38,10 +38,8 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def set_session(response: Response, role: str, account_id: int) -> None:
-    """Sign in one role and end the other role's session on this browser."""
+    """Sign in one role. The other role's session is left alone."""
 
-    other = "guest" if role == "host" else "host"
-    clear_session(response, other)
     payload = f"{role}:{account_id}:{BOOT_ID}"
     response.set_cookie(
         _cookie_name(role),

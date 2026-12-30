@@ -64,16 +64,22 @@ from app.schedule import (
 from app.seed import GUEST_EMAIL, GUEST_PASSWORD, HOST_EMAIL, HOST_PASSWORD, SEED_SLUG, seeded_slug
 
 def _nav_context(request: Request) -> dict:
+    """Pick the header from the URL, so a host tab and a client tab never mix."""
+
+    parts = request.url.path.rstrip("/").split("/")
+    area = parts[1] if len(parts) > 1 else ""
+    nav = {
+        "nav_host": None,
+        "nav_guest": None,
+        "nav_on_host_page": len(parts) == 3 and area == "host" and parts[2] not in {"login", "register"},
+    }
     session = session_factory()()
     try:
-        path = request.url.path.rstrip("/") or "/"
-        parts = path.split("/")
-        return {
-            "nav_guest": _guest(request, session),
-            "nav_host": _host(request, session),
-            "nav_on_booking_page": len(parts) >= 3 and parts[1] == "book" and bool(parts[2]),
-            "nav_on_host_page": len(parts) == 3 and parts[1] == "host" and parts[2] not in {"", "login", "register"},
-        }
+        if area == "host":
+            nav["nav_host"] = _host(request, session)
+        elif area in {"client", "book"}:
+            nav["nav_guest"] = _guest(request, session)
+        return nav
     finally:
         session.close()
 
@@ -317,7 +323,10 @@ def create_booking(
 
 
 @app.get("/host/login")
-def host_login_page(request: Request, next: str | None = Query(default=None)):
+def host_login_page(request: Request, next: str | None = Query(default=None), session: Session = Depends(get_db)):
+    host = _host(request, session)
+    if host is not None:
+        return RedirectResponse(f"/host/{host.slug}", status_code=303)
     return TEMPLATES.TemplateResponse(
         request,
         "login.html",
@@ -823,7 +832,9 @@ def host_reschedule(
 
 
 @app.get("/client/login")
-def guest_login_page(request: Request, next: str | None = Query(default=None)):
+def guest_login_page(request: Request, next: str | None = Query(default=None), session: Session = Depends(get_db)):
+    if _guest(request, session) is not None:
+        return RedirectResponse(safe_next(next, "/client/bookings"), status_code=303)
     return TEMPLATES.TemplateResponse(
         request,
         "login.html",
@@ -1938,8 +1949,6 @@ def _host_gate(request: Request, session: Session, slug: str):
 
 
 def _host(request: Request, session: Session) -> User | None:
-    if _sessions_conflict(request):
-        return None
     current = read_session(request, "host")
     if current is None or current[0] != "host":
         return None
@@ -1947,16 +1956,10 @@ def _host(request: Request, session: Session) -> User | None:
 
 
 def _guest(request: Request, session: Session) -> Guest | None:
-    if _sessions_conflict(request):
-        return None
     current = read_session(request, "guest")
     if current is None or current[0] != "guest":
         return None
     return session.get(Guest, current[1])
-
-
-def _sessions_conflict(request: Request) -> bool:
-    return read_session(request, "host") is not None and read_session(request, "guest") is not None
 
 
 def _day_hours(form) -> list[DayHours]:

@@ -105,7 +105,7 @@ def test_host_sees_an_empty_list_then_the_booking(tmp_path, monkeypatch) -> None
         assert host.status_code == 303
         dashboard = client.get("/host/alex")
         home = client.get("/")
-        assert 'href="/host/alex">Alex Rivera</a>' in home.text
+        assert 'href="/host/login">Host login</a>' in home.text
         assert "Sam Patel" in dashboard.text
         assert "sam@example.com" in dashboard.text
         assert "Add to Google Calendar" in dashboard.text

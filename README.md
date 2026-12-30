@@ -73,9 +73,9 @@ Every booking time is stored as UTC. Weekly hours, lunch, and date blocks are cl
 
 A host cannot be double-booked across events. An active booking occupies that host's calendar, even if another event uses the same hour.
 
-The public link uses the host name. Booking happens from that shared link. The client home page shows Contacts and Your bookings.
+The public link uses the host name. Booking happens from that shared link. The home page looks the same whether or not you are signed in.
 
-Session cookies last for the browser session. Restarting the server also ends leftover sign-ins.
+A host and a client can be signed in at the same time, for example in two tabs. The page address decides which controls are shown, and signing out of one keeps the other. Session cookies last for the browser session. Restarting the server also ends leftover sign-ins.
 
 ## What does not work yet
 

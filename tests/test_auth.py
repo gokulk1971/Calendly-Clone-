@@ -266,47 +266,44 @@ def test_host_and_client_calendar_pages_are_separate(tmp_path, monkeypatch) -> N
         host_calendar = client.get(f"/host/alex/bookings/{booking_id.group(1)}/calendar")
         assert "Host Google Calendar" in host_calendar.text
         assert "separate from the client calendar" in host_calendar.text
-        blocked = client.get(f"/client/bookings/{booking_id.group(1)}/calendar", follow_redirects=False)
-        assert blocked.status_code == 303
-        assert blocked.headers["location"].startswith("/client/login")
+        still_open = client.get(f"/client/bookings/{booking_id.group(1)}/calendar")
+        assert "Client Google Calendar" in still_open.text
 
 
-def test_signing_in_as_host_ends_the_guest_session(tmp_path, monkeypatch) -> None:
+def test_host_and_client_stay_signed_in_together(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
         _login_guest(client)
-        guest_page = client.get("/client/bookings")
-        assert guest_page.status_code == 200
-
         _login_host(client)
+
         host_page = client.get("/host/alex")
-        assert host_page.status_code == 200
         assert "Save hours" in host_page.text
-        assert "Client login" in host_page.text
-        assert "Sign out" in host_page.text
+        assert "/host/logout" in host_page.text
+        assert "/client/" not in host_page.text
 
-        bookings = client.get("/client/bookings", follow_redirects=False)
-        assert bookings.status_code == 303
-        assert bookings.headers["location"].startswith("/client/login")
+        guest_page = client.get("/client/bookings")
+        assert guest_page.status_code == 200
+        assert "/client/logout" in guest_page.text
+        assert "/host/" not in guest_page.text
 
-        book = client.get("/book/alex", follow_redirects=False)
-        assert book.status_code == 303
-        assert book.headers["location"].startswith("/client/login")
+        home = client.get("/")
+        assert "Host login" in home.text
+        assert "Client login" in home.text
+        assert "Sign out" not in home.text
 
 
-def test_signing_in_as_guest_ends_the_host_session(tmp_path, monkeypatch) -> None:
+def test_signing_out_of_one_role_keeps_the_other(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
         _login_host(client)
         _login_guest(client)
 
-        host_page = client.get("/host/alex", follow_redirects=False)
-        assert host_page.status_code == 303
-        assert host_page.headers["location"].startswith("/host/login")
+        client.post("/host/logout")
+        assert client.get("/client/bookings").status_code == 200
+        assert client.get("/host/alex", follow_redirects=False).status_code == 303
 
-        guest_page = client.get("/client/bookings")
-        assert guest_page.status_code == 200
-        assert "Host login" in guest_page.text
-        assert "Sign out" in guest_page.text
-        assert "Save hours" not in guest_page.text
+        _login_host(client)
+        client.post("/client/logout")
+        assert client.get("/host/alex").status_code == 200
+        assert client.get("/client/bookings", follow_redirects=False).status_code == 303
 
 
 def test_guest_can_register_and_book(tmp_path, monkeypatch) -> None:
@@ -371,14 +368,17 @@ def test_login_cookie_ends_with_the_browser_session(tmp_path, monkeypatch) -> No
             assert "Expires" not in session_cookie
 
 
-def test_client_home_uses_contacts_instead_of_a_default_host(tmp_path, monkeypatch) -> None:
+def test_home_is_the_same_when_signed_in(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
+        before = client.get("/").text
         _login_guest(client)
-        home = client.get("/")
-        assert home.status_code == 200
-        assert 'href="/client/contacts">Contacts</a>' in home.text
-        assert "Book a meeting" not in home.text
-        assert "/book/alex" not in home.text
+        _login_host(client)
+        assert client.get("/").text == before
+
+        host = client.get("/host/login", follow_redirects=False)
+        assert host.headers["location"] == "/host/alex"
+        guest = client.get("/client/login", follow_redirects=False)
+        assert guest.headers["location"] == "/client/bookings"
 
 
 def test_contacts_keep_hosts_from_held_meetings_and_saved_details(tmp_path, monkeypatch) -> None:
