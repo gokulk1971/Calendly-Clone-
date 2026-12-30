@@ -15,6 +15,8 @@ import secrets
 
 from fastapi import Request, Response
 
+from app.env import load_env
+
 HOST_COOKIE = "scheduler_host"
 GUEST_COOKIE = "scheduler_guest"
 _ITERATIONS = 120_000
@@ -82,5 +84,6 @@ def _cookie_name(role: str) -> str:
 
 
 def _sign(payload: str) -> str:
+    load_env()
     secret = os.environ.get("SESSION_SECRET", "local-dev-session-secret").encode()
     return hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()

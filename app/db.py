@@ -15,6 +15,8 @@ from sqlalchemy import DateTime, Engine, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.types import TypeDecorator
 
+from app.env import load_env
+
 DEFAULT_URL = "sqlite:///scheduling.db"
 
 _url: str | None = None
@@ -53,6 +55,7 @@ def _enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:
 
 
 def database_url() -> str:
+    load_env()
     return os.environ.get("DATABASE_URL", DEFAULT_URL)
 
 
