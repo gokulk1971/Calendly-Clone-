@@ -55,12 +55,11 @@ Optional environment variables are listed in `.env.example`. Local use works wit
 - A client books only through a host-shared link, after signing in.
 - Times are stored in UTC and shown in the viewer's time zone.
 - A booking needs at least 15 minutes of notice.
-- 10 minutes stay free between meetings.
 - Lunch is blocked every day from 1:00 PM to 1:30 PM in the host's time zone.
 - A host can block extra time on a specific date.
 - Either side can cancel or reschedule. A cancelled time can be booked again.
 - The host adds a Zoom or Google Meet link after the booking.
-- Chat opens 15 minutes before the meeting and closes when it ends.
+- Chat opens 30 minutes before the meeting and closes when it ends.
 - A client can save host contacts and see upcoming, past, and cancelled meetings.
 
 ## Decisions

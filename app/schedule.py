@@ -8,7 +8,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -29,7 +29,6 @@ _LOCATION_LABELS = dict(LOCATION_CHOICES)
 DEFAULT_DURATION = 30
 DEFAULT_LOCATION = "zoom"
 MIN_NOTICE = timedelta(minutes=15)
-MEETING_GAP = timedelta(minutes=10)
 LUNCH_START = 13 * 60
 LUNCH_END = 13 * 60 + 30
 _RESERVED_EVENT_SLUGS = {"details", "booked"}
@@ -259,6 +258,11 @@ def book_slot(
 
     place = parse_location(location)
     user, event, windows = loaded
+    _lock_host_calendar(session, user.id)
+    loaded = _load(session, slug, event_slug)
+    if loaded is None:
+        raise UnknownHost(slug)
+    user, event, windows = loaded
     minutes = parse_duration(event.duration_minutes)
     start_utc = start.astimezone(timezone.utc).replace(microsecond=0)
     guest_date = start_utc.astimezone(guest_zone).date()
@@ -274,6 +278,8 @@ def book_slot(
     )
     allowed = {slot.replace(microsecond=0) for slot in open_slots}
     if start_utc not in allowed:
+        raise SlotUnavailable()
+    if _booking_overlaps(session, user, start_utc, start_utc + timedelta(minutes=minutes)):
         raise SlotUnavailable()
 
     booking = Booking(
@@ -1073,6 +1079,16 @@ def reschedule_booking(
     if host_slug is None and guest is None:
         raise FormError("Sign in to reschedule this meeting.")
 
+    _lock_host_calendar(session, user.id)
+    booking = session.get(Booking, booking_id)
+    if booking is None or booking.cancelled:
+        raise FormError("That meeting cannot be rescheduled.")
+    user = booking.event_type.owner
+    if host_slug is not None and user.slug != host_slug:
+        raise FormError("That meeting is not on this host's calendar.")
+    if guest is not None and not _guest_owns(booking, guest):
+        raise FormError("That meeting belongs to another client.")
+
     zone_name = guest_timezone or booking.guest_timezone
     try:
         guest_zone = ZoneInfo(zone_name)
@@ -1098,6 +1114,14 @@ def reschedule_booking(
     )
     allowed = {slot.replace(microsecond=0) for slot in open_slots}
     if start_utc not in allowed:
+        raise SlotUnavailable()
+    if _booking_overlaps(
+        session,
+        user,
+        start_utc,
+        start_utc + timedelta(minutes=minutes),
+        ignore_booking_id=booking.id,
+    ):
         raise SlotUnavailable()
 
     booking.start_utc = start_utc
@@ -1228,7 +1252,7 @@ def _busy(
         filters.append(Booking.id != ignore_booking_id)
     bookings = session.scalars(select(Booking).where(*filters)).all()
     busy = [
-        BusyInterval(start=booking.start_utc - MEETING_GAP, end=booking.end_utc + MEETING_GAP)
+        BusyInterval(start=booking.start_utc, end=booking.end_utc)
         for booking in bookings
     ]
     busy.extend(_block_busy(session, user, guest_date))
@@ -1284,13 +1308,29 @@ def _active_events(session: Session, user_id: int) -> list[EventType]:
     )
 
 
-def _booking_overlaps(session: Session, user: User, start: datetime, end: datetime) -> bool:
+def _lock_host_calendar(session: Session, user_id: int) -> None:
+    """Take SQLite's write lock, then drop cached rows so the next read sees other bookings."""
+
+    if session.in_transaction():
+        session.commit()
+    session.expire_all()
+    session.execute(update(User).where(User.id == user_id).values(slug=User.slug))
+
+
+def _booking_overlaps(
+    session: Session,
+    user: User,
+    start: datetime,
+    end: datetime,
+    ignore_booking_id: int | None = None,
+) -> bool:
     event_ids = [event.id for event in user.event_types]
     if not event_ids:
         return False
-    bookings = session.scalars(
-        select(Booking).where(Booking.event_type_id.in_(event_ids), Booking.cancelled.is_(False))
-    ).all()
+    filters = [Booking.event_type_id.in_(event_ids), Booking.cancelled.is_(False)]
+    if ignore_booking_id is not None:
+        filters.append(Booking.id != ignore_booking_id)
+    bookings = session.scalars(select(Booking).where(*filters)).all()
     start_utc = start.astimezone(timezone.utc)
     end_utc = end.astimezone(timezone.utc)
     return any(booking.start_utc < end_utc and booking.end_utc > start_utc for booking in bookings)

@@ -1,4 +1,4 @@
-"""Meeting chat that opens 15 minutes before the start and closes at the end."""
+"""Meeting chat that opens 30 minutes before the start and closes at the end."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from app.models import Booking, ChatMessage, Guest
 from app.schedule import FormError, format_when
 
-CHAT_LEAD = timedelta(minutes=15)
+CHAT_LEAD = timedelta(minutes=30)
 MAX_MESSAGE = 1000
 
 
@@ -60,7 +60,7 @@ def chat_status_message(booking: Booking, zone_name: str, now: datetime | None =
         return "Chat is closed because this meeting was cancelled."
     if status == "early":
         opens = booking.start_utc - CHAT_LEAD
-        return f"Chat opens 15 minutes before the meeting, at {format_when(opens, zone_name)}."
+        return f"Chat opens 30 minutes before the meeting, at {format_when(opens, zone_name)}."
     if status == "closed":
         return "Chat closed when the meeting ended."
     return "Chat is open until the meeting ends. Use it for a late change of time, platform, or anything else you need to say."

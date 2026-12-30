@@ -73,15 +73,15 @@ def _shift_meeting(booking_id: int, *, starts_in: timedelta, duration: timedelta
         session.commit()
 
 
-def test_chat_stays_closed_until_fifteen_minutes_before(tmp_path, monkeypatch) -> None:
+def test_chat_stays_closed_until_thirty_minutes_before(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
         _login_guest(client)
         booking_id = _book(client)
         listing = client.get("/client/bookings")
-        assert "Chat opens 15 minutes before the meeting." in listing.text
+        assert "Chat opens 30 minutes before the meeting." in listing.text
         page = client.get(f"/client/bookings/{booking_id}/chat")
         assert page.status_code == 200
-        assert "Chat opens 15 minutes before the meeting" in page.text
+        assert "Chat opens 30 minutes before the meeting" in page.text
         assert 'id="chat-form"' not in page.text
         blocked = client.post(
             f"/client/bookings/{booking_id}/chat",
@@ -89,14 +89,18 @@ def test_chat_stays_closed_until_fifteen_minutes_before(tmp_path, monkeypatch) -
             headers={"Accept": "application/json"},
         )
         assert blocked.status_code == 400
-        assert "Chat opens 15 minutes before the meeting" in blocked.json()["error"]
+        assert "Chat opens 30 minutes before the meeting" in blocked.json()["error"]
+        _shift_meeting(booking_id, starts_in=timedelta(minutes=40))
+        still_closed = client.get(f"/client/bookings/{booking_id}/chat")
+        assert "Chat opens 30 minutes before the meeting" in still_closed.text
+        assert 'id="chat-form"' not in still_closed.text
 
 
-def test_host_and_client_can_chat_from_fifteen_minutes_before_until_the_end(tmp_path, monkeypatch) -> None:
+def test_host_and_client_can_chat_from_thirty_minutes_before_until_the_end(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
         _login_guest(client)
         booking_id = _book(client)
-        _shift_meeting(booking_id, starts_in=timedelta(minutes=10))
+        _shift_meeting(booking_id, starts_in=timedelta(minutes=20))
 
         listing = client.get("/client/bookings")
         assert "Open chat" in listing.text

@@ -1,4 +1,6 @@
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from urllib.parse import unquote
 from zoneinfo import ZoneInfo
@@ -8,10 +10,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.db import init_db, open_session
+from app.db import init_db, open_session, session_factory
 from app.main import app
 from app.models import Booking, Guest
-from app.schedule import book_slot, format_when
+from app.schedule import SlotUnavailable, book_slot, create_event, format_when
 from app.seed import GUEST_EMAIL, GUEST_PASSWORD
 
 
@@ -47,6 +49,7 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     assert "30-minute meeting" in listing.text
     assert "Choose an event" in listing.text
     assert "Bookings must be at least 15 minutes ahead" in listing.text
+    assert "10 minutes between meetings" not in listing.text
     page = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
     assert page.status_code == 200
     assert "30-minute meeting" in page.text
@@ -207,3 +210,53 @@ def test_database_rejects_a_duplicate_slot(tmp_path, monkeypatch) -> None:
         session.rollback()
         stored = session.scalars(select(Booking)).all()
         assert len(stored) == 1
+
+
+def test_two_events_cannot_be_booked_at_the_same_instant(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'race.db'}")
+    init_db()
+    with TestClient(app) as browser:
+        signed_in = browser.post(
+            "/client/login",
+            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/client/bookings"},
+            follow_redirects=False,
+        )
+        assert signed_in.status_code == 303
+        day = _thursday()
+        html = browser.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "UTC"})
+        start = datetime.fromisoformat(_slot_starts(html.text)[0])
+    with open_session() as session:
+        other = create_event(session, "alex", title="Intro call", duration_minutes=15)
+        other_slug = other.slug
+
+    barrier = threading.Barrier(2)
+
+    def _attempt(event_slug: str) -> str:
+        barrier.wait()
+        with session_factory()() as session:
+            guest = session.scalar(select(Guest).where(Guest.email == GUEST_EMAIL))
+            assert guest is not None
+            try:
+                book_slot(
+                    session,
+                    "alex",
+                    guest=guest,
+                    guest_timezone="UTC",
+                    start=start,
+                    event_slug=event_slug,
+                )
+            except SlotUnavailable:
+                return "taken"
+            return "booked"
+
+    for _ in range(8):
+        with session_factory()() as session:
+            for booking in session.scalars(select(Booking)).all():
+                session.delete(booking)
+            session.commit()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(_attempt, ["30-minute-meeting", other_slug]))
+        assert sorted(results) == ["booked", "taken"]
+        with session_factory()() as session:
+            stored = session.scalars(select(Booking).where(Booking.cancelled.is_(False))).all()
+            assert len(stored) == 1

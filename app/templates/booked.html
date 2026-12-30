@@ -59,7 +59,7 @@
   {% if booking.chat_open %}
   <p class="mt-4 text-sm text-stone-600">Chat is open until this meeting ends.</p>
   {% elif booking.chat_status == "early" %}
-  <p class="mt-4 text-sm text-stone-500">Chat opens 15 minutes before the meeting.</p>
+  <p class="mt-4 text-sm text-stone-500">Chat opens 30 minutes before the meeting.</p>
   {% endif %}
   <p class="mt-6 flex flex-wrap gap-2">
     <a href="/book/{{ booking.slug }}/booked/{{ booking.id }}/chat" class="inline-block rounded-lg border border-stone-300 px-4 py-2 text-sm font-medium">{% if booking.chat_open %}Open chat{% else %}Chat{% endif %}</a>

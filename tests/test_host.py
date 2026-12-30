@@ -284,7 +284,7 @@ def test_host_can_add_an_event_and_block_lunch(tmp_path, monkeypatch) -> None:
         assert "3:00 PM" not in intro_labels
 
 
-def test_booking_keeps_a_ten_minute_gap(tmp_path, monkeypatch) -> None:
+def test_booking_leaves_the_next_slot_open(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch) as client:
         guest = client.post(
             "/client/login",
@@ -310,8 +310,7 @@ def test_booking_keeps_a_ten_minute_gap(tmp_path, monkeypatch) -> None:
         )
         remaining = _slot_starts(refreshed.text)
         assert starts[0] not in remaining
-        assert starts[1] not in remaining
-        assert starts[2] in remaining
+        assert starts[1] in remaining
 
 
 def test_removing_an_event_keeps_existing_bookings(tmp_path, monkeypatch) -> None:
