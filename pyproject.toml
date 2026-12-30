@@ -1,2 +1,22 @@
+[project]
+name = "timeknot"
+version = "1.0.0"
+description = "A small scheduling app where a host shares a link and a client books a time."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi==0.170.1",
+    "uvicorn==0.58.0",
+    "sqlalchemy==2.1.10",
+    "jinja2==3.1.6",
+    "python-multipart==0.0.37",
+    "tzdata==2026.6",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx==0.29.0",
+    "pytest==9.2.0",
+]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
