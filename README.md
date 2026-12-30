@@ -6,21 +6,23 @@ TimeKnot is a small scheduling app. A host sets weekly hours, shares a booking l
 
 You need Python 3.11 or newer. The pages use Tailwind from a CDN, so the browser needs internet access for styling.
 
+On macOS or Linux you can also run `./start.sh`. On Windows you can run `start.bat`.
+
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 On Windows:
 
 ```bash
 python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
+
+These commands use the project's own Python. A system `uvicorn` can start, then fail with `No module named 'sqlalchemy'`.
 
 Open http://127.0.0.1:8000.
 
@@ -42,7 +44,7 @@ To try a booking:
 Run the tests with:
 
 ```bash
-pytest
+.venv/bin/python -m pytest
 ```
 
 Optional environment variables are listed in `.env.example`. Local use works without them.
