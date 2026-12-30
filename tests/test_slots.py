@@ -148,8 +148,8 @@ def test_slots_inside_the_notice_window_are_removed() -> None:
         guest_date=guest_date,
         host_zone=NY,
         guest_zone=NY,
-        now=open_slots[0] - timedelta(hours=1),
-        min_notice_minutes=120,
+        now=open_slots[0] - timedelta(minutes=10),
+        min_notice_minutes=15,
     )
     assert remaining == open_slots[1:]
 

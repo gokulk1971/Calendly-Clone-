@@ -56,7 +56,7 @@ Optional environment variables are listed in `.env.example`. Local use works wit
 - Meeting lengths are 15, 30, 45, or 60 minutes.
 - A client books only through a host-shared link, after signing in.
 - Times are stored in UTC and shown in the viewer's time zone.
-- A booking needs at least 2 hours of notice.
+- A booking needs at least 15 minutes of notice.
 - 10 minutes stay free between meetings.
 - Lunch is blocked every day from 1:00 PM to 1:30 PM in the host's time zone.
 - A host can block extra time on a specific date.

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
 import re
 
@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.db import init_db, session_factory
 from app.main import app
-from app.models import User
+from app.models import Booking, User
 from app.seed import GUEST_EMAIL, GUEST_PASSWORD, HOST_EMAIL, HOST_PASSWORD
 
 
@@ -70,10 +70,12 @@ def test_host_sees_an_empty_list_then_the_booking(tmp_path, monkeypatch) -> None
         assert "/book/alex" in empty.text
         assert "Alex Rivera" in empty.text
         assert "45 min" in empty.text
-        assert "bookings at least 2 hours ahead" not in empty.text
+        assert "bookings at least 15 minutes ahead" not in empty.text
         assert 'name="host_name"' not in empty.text
         assert "New event type" in empty.text
         assert "Upcoming" in empty.text
+        assert "Past meetings" in empty.text
+        assert "No past meetings." in empty.text
         assert "Cancelled" in empty.text
         assert 'href="/host/alex">Host</a>' not in empty.text
         assert 'href="/host/alex">Alex Rivera</a>' not in empty.text
@@ -427,6 +429,49 @@ def test_renamed_host_booking_link_uses_the_host_name(tmp_path, monkeypatch) -> 
         old_book = client.get("/book/alex", follow_redirects=False)
         assert old_book.status_code == 307
         assert old_book.headers["location"] == "/book/gokul"
+
+
+def test_host_sees_past_meetings_after_they_end(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        day = _future_weekday(3)
+        guest = client.post(
+            "/client/login",
+            data={"email": GUEST_EMAIL, "password": GUEST_PASSWORD, "next": "/book/alex"},
+            follow_redirects=False,
+        )
+        assert guest.status_code == 303
+        page = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
+        start = _slot_starts(page.text)[0]
+        booked = client.post(
+            "/book/alex/30-minute-meeting",
+            data={"guest_timezone": "America/New_York", "start": start},
+            follow_redirects=False,
+        )
+        assert booked.status_code == 303
+
+        start_at = datetime.fromisoformat(start).astimezone(timezone.utc)
+        with session_factory()() as session:
+            booking = session.scalar(select(Booking).where(Booking.start_utc == start_at))
+            assert booking is not None
+            booking.start_utc = datetime(2026, 1, 8, 15, 0, tzinfo=timezone.utc)
+            booking.end_utc = datetime(2026, 1, 8, 15, 30, tzinfo=timezone.utc)
+            session.commit()
+
+        host = client.post(
+            "/host/login",
+            data={"email": HOST_EMAIL, "password": HOST_PASSWORD, "next": "/host/alex"},
+            follow_redirects=False,
+        )
+        assert host.status_code == 303
+        dashboard = client.get("/host/alex")
+        assert "Past meetings" in dashboard.text
+        assert "Sam Patel · 30-minute meeting" in dashboard.text
+        assert "No past meetings." not in dashboard.text
+        assert "No upcoming bookings." in dashboard.text
+        past_section = dashboard.text.split("Past meetings", 1)[1].split("Cancelled", 1)[0]
+        assert "Sam Patel · 30-minute meeting" in past_section
+        assert "Cancel meeting" not in past_section
+        assert "Reschedule" not in past_section
 
 
 def test_unknown_host_dashboard_is_not_found(tmp_path, monkeypatch) -> None:

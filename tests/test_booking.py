@@ -46,12 +46,12 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     assert listing.status_code == 200
     assert "30-minute meeting" in listing.text
     assert "Choose an event" in listing.text
-    assert "Bookings must be at least 2 hours ahead" in listing.text
+    assert "Bookings must be at least 15 minutes ahead" in listing.text
     page = client.get("/book/alex/30-minute-meeting", params={"date": day, "tz": "America/New_York"})
     assert page.status_code == 200
     assert "30-minute meeting" in page.text
     assert "30 min" in page.text
-    assert "Book at least 2 hours ahead" in page.text
+    assert "Book at least 15 minutes ahead" in page.text
     assert "10 minutes stay free between meetings" not in page.text
     assert "Blocked" not in page.text
     assert "Lunch" in page.text

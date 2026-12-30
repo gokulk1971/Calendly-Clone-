@@ -20,6 +20,8 @@
 
     {% set upcoming_recent = page.upcoming[:4] %}
     {% set upcoming_more = page.upcoming[4:] %}
+    {% set past_recent = page.past[:4] %}
+    {% set past_more = page.past[4:] %}
     {% set cancelled_newest = page.cancelled[::-1] %}
     {% set cancelled_recent = cancelled_newest[:4] %}
     {% set cancelled_more = cancelled_newest[4:] %}
@@ -92,6 +94,45 @@
       {% endif %}
       {% else %}
       <p class="mt-3 rounded-lg bg-stone-50 px-4 py-6 text-sm text-stone-600">No upcoming bookings.</p>
+      {% endif %}
+    </details>
+
+    <details class="mt-8" open>
+      <summary class="cursor-pointer text-lg font-semibold">Past meetings</summary>
+      {% if page.past %}
+      <ul class="mt-3 divide-y divide-stone-200">
+        {% for booking in past_recent %}
+        <li class="py-3 text-sm">
+          <p class="font-medium">{{ booking.guest_name }}{% if booking.event_title %} · {{ booking.event_title }}{% endif %}</p>
+          <p class="text-stone-600">{{ booking.when }}</p>
+          <p class="text-stone-500">{{ booking.guest_email }} · client in {{ booking.guest_timezone }}</p>
+          <p class="text-stone-500">{{ booking.duration_minutes }} min{% if booking.location_label %} · {{ booking.location_label }}{% endif %}</p>
+          {% if booking.meeting_link %}
+          <p class="mt-1 text-stone-600">Link sent: <a class="underline" href="{{ booking.meeting_link }}" target="_blank" rel="noopener noreferrer">{{ booking.meeting_link }}</a></p>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% if past_more %}
+      <details class="mt-3">
+        <summary class="cursor-pointer text-sm font-medium text-stone-700">Show more</summary>
+        <ul class="mt-2 divide-y divide-stone-200">
+          {% for booking in past_more %}
+          <li class="py-3 text-sm">
+            <p class="font-medium">{{ booking.guest_name }}{% if booking.event_title %} · {{ booking.event_title }}{% endif %}</p>
+            <p class="text-stone-600">{{ booking.when }}</p>
+            <p class="text-stone-500">{{ booking.guest_email }} · client in {{ booking.guest_timezone }}</p>
+            <p class="text-stone-500">{{ booking.duration_minutes }} min{% if booking.location_label %} · {{ booking.location_label }}{% endif %}</p>
+            {% if booking.meeting_link %}
+            <p class="mt-1 text-stone-600">Link sent: <a class="underline" href="{{ booking.meeting_link }}" target="_blank" rel="noopener noreferrer">{{ booking.meeting_link }}</a></p>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+      {% else %}
+      <p class="mt-3 rounded-lg bg-stone-50 px-4 py-6 text-sm text-stone-600">No past meetings.</p>
       {% endif %}
     </details>
 

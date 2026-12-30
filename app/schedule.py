@@ -28,7 +28,7 @@ LOCATION_CHOICES = (("zoom", "Zoom"), ("meet", "Google Meet"))
 _LOCATION_LABELS = dict(LOCATION_CHOICES)
 DEFAULT_DURATION = 30
 DEFAULT_LOCATION = "zoom"
-MIN_NOTICE = timedelta(hours=2)
+MIN_NOTICE = timedelta(minutes=15)
 MEETING_GAP = timedelta(minutes=10)
 LUNCH_START = 13 * 60
 LUNCH_END = 13 * 60 + 30
@@ -134,6 +134,7 @@ class HostPage:
     date_blocks: tuple[DateBlockView, ...]
     events: tuple[HostEvent, ...]
     upcoming: tuple[HostBooking, ...]
+    past: tuple[HostBooking, ...]
     cancelled: tuple[HostBooking, ...]
     lunch: str = "1:00 PM – 1:30 PM"
 
@@ -638,6 +639,7 @@ def host_page(
         _date_blocks(session, user.id),
         tuple(HostEvent(item.slug, item.title, item.duration_minutes) for item in events),
         _upcoming(session, user, user.timezone, now),
+        _past(session, user, user.timezone, now),
         _cancelled(session, user, user.timezone, now),
     )
 
@@ -896,6 +898,7 @@ def _host_page(
     date_blocks: list[DateBlock],
     events: tuple[HostEvent, ...],
     upcoming: tuple[HostBooking, ...],
+    past: tuple[HostBooking, ...],
     cancelled: tuple[HostBooking, ...],
 ) -> HostPage:
     by_day: dict[int, list[WeeklyWindow]] = {weekday: [] for weekday in range(7)}
@@ -921,6 +924,7 @@ def _host_page(
         date_blocks=tuple(DateBlockView(block.id, _date_block_label(block)) for block in date_blocks),
         events=events,
         upcoming=upcoming,
+        past=past,
         cancelled=cancelled,
     )
 
@@ -967,6 +971,42 @@ def _upcoming(
             meeting_link=booking.meeting_link or "",
             chat_status=chat_status(booking, moment),
             chat_open=chat_status(booking, moment) == "open",
+            event_slug=booking.event_type.slug,
+        )
+        for booking in bookings
+    )
+
+
+def _past(
+    session: Session,
+    user: User,
+    host_zone: str,
+    now: datetime | None,
+) -> tuple[HostBooking, ...]:
+    moment = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
+    event_ids = [event.id for event in user.event_types]
+    bookings = session.scalars(
+        select(Booking)
+        .where(
+            Booking.event_type_id.in_(event_ids),
+            Booking.end_utc <= moment,
+            Booking.cancelled.is_(False),
+        )
+        .order_by(Booking.start_utc.desc())
+    ).all()
+    return tuple(
+        HostBooking(
+            id=booking.id,
+            guest_name=booking.guest_name,
+            guest_email=booking.guest_email,
+            when=format_when(booking.start_utc, host_zone),
+            guest_timezone=booking.guest_timezone,
+            calendar_url="",
+            duration_minutes=_booking_duration(booking),
+            location=booking.location or "",
+            location_label=_location_label(booking.location),
+            meeting_link=booking.meeting_link or "",
+            event_title=booking.event_type.title,
             event_slug=booking.event_type.slug,
         )
         for booking in bookings

@@ -61,7 +61,7 @@ from app.schedule import (
     save_meeting_link,
     saved_booking,
 )
-from app.seed import GUEST_EMAIL, GUEST_PASSWORD, HOST_EMAIL, HOST_PASSWORD, SEED_SLUG, seeded_slug
+from app.seed import HOST_EMAIL, SEED_SLUG, seeded_slug
 
 def _nav_context(request: Request) -> dict:
     """Pick the header from the URL, so a host tab and a client tab never mix."""
@@ -337,7 +337,6 @@ def host_login_page(request: Request, next: str | None = Query(default=None), se
             "next": safe_next(next, f"/host/{_current_seed_slug()}"),
             "error": None,
             "email": HOST_EMAIL,
-            "hint": f"Seeded host: {HOST_EMAIL} / {HOST_PASSWORD}",
             "register_url": "/host/register",
         },
     )
@@ -364,7 +363,6 @@ def host_login(
                 "next": destination,
                 "error": "Email or password is wrong.",
                 "email": email,
-                "hint": f"Seeded host: {HOST_EMAIL} / {HOST_PASSWORD}",
                 "register_url": "/host/register",
             },
             status_code=401,
@@ -845,7 +843,6 @@ def guest_login_page(request: Request, next: str | None = Query(default=None), s
             "next": safe_next(next, "/client/bookings"),
             "error": None,
             "email": "",
-            "hint": f"Seeded client: {GUEST_EMAIL} / {GUEST_PASSWORD}",
             "register_url": f"/client/register?{urlencode({'next': safe_next(next, '/client/bookings')})}",
         },
     )
@@ -872,7 +869,6 @@ def guest_login(
                 "next": destination,
                 "error": "Email or password is wrong.",
                 "email": email,
-                "hint": f"Seeded client: {GUEST_EMAIL} / {GUEST_PASSWORD}",
                 "register_url": f"/client/register?{urlencode({'next': destination})}",
             },
             status_code=401,
@@ -1990,6 +1986,7 @@ def _draft_page(current: HostPage, form) -> HostPage:
         date_blocks=current.date_blocks,
         events=current.events,
         upcoming=current.upcoming,
+        past=current.past,
         cancelled=current.cancelled,
     )
 
