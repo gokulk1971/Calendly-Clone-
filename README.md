@@ -22,8 +22,6 @@ python -m venv .venv
 .venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-These commands use the project's own Python. A system `uvicorn` can start, then fail with `No module named 'sqlalchemy'`.
-
 Open http://127.0.0.1:8000.
 
 The first start creates `scheduling.db` and two test accounts:
@@ -89,4 +87,4 @@ A host and a client can be signed in at the same time, for example in two tabs. 
 
 ## AI tools
 
-Cursor was used to plan the app, write and edit code, run tests, and check pages in the browser. The product choices, booking rules, and final review were done in this repository.
+Cursor was used to partially edit codes , run tests, and check pages in the browser. The product choices, booking rules, and final review were done in this repository.
