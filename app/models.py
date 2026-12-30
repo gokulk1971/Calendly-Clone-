@@ -90,6 +90,29 @@ class Guest(Base):
     email: Mapped[str] = mapped_column(String(200), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(200))
 
+    contacts: Mapped[list["Contact"]] = relationship(back_populates="guest")
+
+
+class Contact(Base):
+    """A host the client can reach, saved by hand or from a held meeting."""
+
+    __tablename__ = "contacts"
+    __table_args__ = (Index("uq_contact_guest_email", "guest_id", "email", unique=True),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    guest_id: Mapped[int] = mapped_column(ForeignKey("guests.id"))
+    host_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str] = mapped_column(String(40), default="")
+    job: Mapped[str] = mapped_column(String(120), default="")
+    company: Mapped[str] = mapped_column(String(120), default="")
+    linkedin: Mapped[str] = mapped_column(String(300), default="")
+    timezone: Mapped[str] = mapped_column(String(64), default="")
+    booking_link: Mapped[str] = mapped_column(String(500), default="")
+
+    guest: Mapped[Guest] = relationship(back_populates="contacts")
+
 
 class Booking(Base):
     __tablename__ = "bookings"

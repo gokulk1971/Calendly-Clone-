@@ -147,7 +147,9 @@ def test_chat_closes_after_the_meeting_ends(tmp_path, monkeypatch) -> None:
         )
         assert blocked.status_code == 400
         listing = client.get("/client/bookings")
-        assert "Chat closed when the meeting ended." in listing.text
+        assert "Past meetings" in listing.text
+        assert "30-minute meeting with Alex Rivera" in listing.text
+        assert "You have no upcoming bookings." in listing.text
 
 
 def test_in_progress_meeting_stays_on_the_host_page_for_chat(tmp_path, monkeypatch) -> None:

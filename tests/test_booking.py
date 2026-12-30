@@ -60,7 +60,8 @@ def test_guest_books_a_slot_and_cannot_book_it_again(client: TestClient) -> None
     assert "Google Meet" in page.text
     assert "9:00 AM" in page.text
     assert 'href="/client/bookings">Your bookings</a>' in page.text
-    assert 'href="/book/alex">Book a meeting</a>' not in page.text
+    assert 'href="/client/contacts">Contacts</a>' in page.text
+    assert "Book a meeting" not in page.text
 
     start = _slot_starts(page.text)[0]
     details = client.get("/book/alex/30-minute-meeting/details", params={"start": start, "tz": "America/New_York"})

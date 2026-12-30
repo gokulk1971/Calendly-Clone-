@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Booking, DateBlock, EventType, Guest, User, WeeklyWindow
+from app.models import Booking, Contact, DateBlock, EventType, Guest, User, WeeklyWindow
 from app.slots import AvailabilityRule, BusyInterval, available_slots
 
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+\Z")
@@ -107,6 +107,19 @@ class HostBooking:
 class DateBlockView:
     id: int
     label: str
+
+
+@dataclass(frozen=True)
+class ContactView:
+    id: int
+    name: str
+    email: str
+    phone: str
+    job: str
+    company: str
+    linkedin: str
+    timezone: str
+    from_meeting: bool
 
 
 @dataclass(frozen=True)
@@ -404,11 +417,76 @@ def resolve_cancel_reason(choice: str, custom_reason: str) -> str:
 
 
 def guest_bookings(session: Session, guest: Guest, now: datetime | None = None) -> list[SavedBooking]:
-    return _guest_saved(session, guest, cancelled=False, now=now)
+    return _guest_saved(session, guest, cancelled=False, past=False, now=now)
+
+
+def guest_past_bookings(session: Session, guest: Guest, now: datetime | None = None) -> list[SavedBooking]:
+    return _guest_saved(session, guest, cancelled=False, past=True, now=now)
 
 
 def guest_cancelled_bookings(session: Session, guest: Guest, now: datetime | None = None) -> list[SavedBooking]:
-    return _guest_saved(session, guest, cancelled=True, now=now)
+    return _guest_saved(session, guest, cancelled=True, past=False, now=now)
+
+
+def guest_contacts(session: Session, guest: Guest, now: datetime | None = None) -> list[ContactView]:
+    _remember_held_hosts(session, guest, now=now)
+    held_host_ids = _held_host_ids(session, guest, now=now)
+    rows = session.scalars(
+        select(Contact).where(Contact.guest_id == guest.id).order_by(Contact.name, Contact.email)
+    ).all()
+    return [
+        ContactView(
+            id=row.id,
+            name=row.name,
+            email=row.email,
+            phone=row.phone,
+            job=row.job,
+            company=row.company,
+            linkedin=row.linkedin,
+            timezone=row.timezone,
+            from_meeting=row.host_id in held_host_ids,
+        )
+        for row in rows
+    ]
+
+
+def add_contact(
+    session: Session,
+    guest: Guest,
+    *,
+    name: str,
+    email: str,
+    phone: str,
+    job: str,
+    company: str,
+    linkedin: str,
+    timezone_name: str,
+) -> Contact:
+    cleaned_name = _clean_label(name, "Enter the host name.", 120)
+    cleaned_email = _clean_email(email).lower()
+    cleaned_phone = _clean_phone(phone)
+    cleaned_job = _clean_label(job, "Enter the job title.", 120)
+    cleaned_company = _clean_label(company, "Enter the company.", 120)
+    cleaned_linkedin = _clean_linkedin(linkedin)
+    cleaned_zone = _clean_timezone(timezone_name)
+    host = session.scalar(select(User).where(User.email == cleaned_email))
+    existing = session.scalar(
+        select(Contact).where(Contact.guest_id == guest.id, Contact.email == cleaned_email)
+    )
+    if existing is None:
+        existing = Contact(guest_id=guest.id, email=cleaned_email, booking_link="")
+        session.add(existing)
+    existing.name = cleaned_name
+    existing.phone = cleaned_phone
+    existing.job = cleaned_job
+    existing.company = cleaned_company
+    existing.linkedin = cleaned_linkedin
+    existing.timezone = cleaned_zone
+    existing.host_id = host.id if host is not None else existing.host_id
+    if host is not None and not existing.booking_link:
+        existing.booking_link = f"/book/{host.slug}"
+    session.commit()
+    return existing
 
 
 def _guest_saved(
@@ -416,24 +494,120 @@ def _guest_saved(
     guest: Guest,
     *,
     cancelled: bool,
+    past: bool,
     now: datetime | None = None,
 ) -> list[SavedBooking]:
+    moment = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
     filters = [
         Booking.cancelled.is_(cancelled),
         (Booking.guest_id == guest.id) | (Booking.guest_email == guest.email),
     ]
     if cancelled:
-        moment = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
         filters.append(Booking.start_utc >= moment)
         filters.append(Booking.cancel_reason.is_not(None))
         filters.append(Booking.cancel_reason != "")
-    bookings = session.scalars(select(Booking).where(*filters).order_by(Booking.start_utc)).all()
+    elif past:
+        filters.append(Booking.end_utc <= moment)
+    else:
+        filters.append(Booking.end_utc > moment)
+    order = Booking.start_utc.desc() if past else Booking.start_utc
+    bookings = session.scalars(select(Booking).where(*filters).order_by(order)).all()
     saved: list[SavedBooking] = []
     for booking in bookings:
         item = saved_booking(session, booking.event_type.owner.slug, booking.id, now=now)
         if item is not None:
             saved.append(item)
     return saved
+
+
+def _held_host_ids(session: Session, guest: Guest, now: datetime | None = None) -> set[int]:
+    moment = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
+    bookings = session.scalars(
+        select(Booking).where(
+            Booking.cancelled.is_(False),
+            Booking.end_utc <= moment,
+            (Booking.guest_id == guest.id) | (Booking.guest_email == guest.email),
+        )
+    ).all()
+    return {booking.event_type.user_id for booking in bookings}
+
+
+def _remember_held_hosts(session: Session, guest: Guest, now: datetime | None = None) -> None:
+    moment = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
+    bookings = session.scalars(
+        select(Booking).where(
+            Booking.cancelled.is_(False),
+            Booking.end_utc <= moment,
+            (Booking.guest_id == guest.id) | (Booking.guest_email == guest.email),
+        )
+    ).all()
+    changed = False
+    for booking in bookings:
+        host = booking.event_type.owner
+        email = host.email.lower()
+        existing = session.scalar(
+            select(Contact).where(Contact.guest_id == guest.id, Contact.email == email)
+        )
+        link = f"/book/{host.slug}"
+        if existing is None:
+            session.add(
+                Contact(
+                    guest_id=guest.id,
+                    host_id=host.id,
+                    name=host.name,
+                    email=email,
+                    timezone=host.timezone,
+                    booking_link=link,
+                )
+            )
+            changed = True
+            continue
+        if (
+            existing.host_id != host.id
+            or existing.name != host.name
+            or existing.booking_link != link
+            or (not existing.timezone and host.timezone)
+        ):
+            existing.host_id = host.id
+            existing.name = host.name
+            existing.booking_link = link
+            if not existing.timezone:
+                existing.timezone = host.timezone
+            changed = True
+    if changed:
+        session.commit()
+
+
+def _clean_phone(value: str) -> str:
+    cleaned = " ".join(value.split())
+    digits = "".join(char for char in cleaned if char.isdigit())
+    if len(digits) < 7 or len(cleaned) > 40:
+        raise FormError("Enter a phone number.")
+    if any(char not in "0123456789+-() " for char in cleaned):
+        raise FormError("Enter a phone number.")
+    return cleaned
+
+
+def _clean_linkedin(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > 300:
+        raise FormError("Keep the LinkedIn link under 300 characters.")
+    if "linkedin.com/" not in cleaned.lower() and not cleaned.startswith("https://") and not cleaned.startswith("http://"):
+        raise FormError("Enter a LinkedIn link.")
+    if not cleaned.startswith("https://") and not cleaned.startswith("http://"):
+        cleaned = "https://" + cleaned.lstrip("/")
+    return cleaned
+
+
+def _clean_timezone(value: str) -> str:
+    cleaned = value.strip()
+    try:
+        ZoneInfo(cleaned)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise FormError("Choose a valid time zone.") from exc
+    return cleaned
 
 
 def _guest_owns(booking: Booking, guest: Guest) -> bool:

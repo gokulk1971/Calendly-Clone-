@@ -8,7 +8,7 @@
 
   <div class="mt-8 flex flex-col gap-3 sm:flex-row">
     {% if nav_guest %}
-    <a href="{{ book_url }}" class="rounded-lg bg-stone-900 px-4 py-3 text-center text-sm font-medium text-white">Book a meeting</a>
+    <a href="/client/contacts" class="rounded-lg bg-stone-900 px-4 py-3 text-center text-sm font-medium text-white">Contacts</a>
     <a href="/client/bookings" class="rounded-lg border border-stone-300 px-4 py-3 text-center text-sm font-medium">Your bookings</a>
     {% elif nav_host %}
     <a href="/host/{{ nav_host.slug }}" class="rounded-lg border border-stone-300 px-4 py-3 text-center text-sm font-medium">Host page</a>

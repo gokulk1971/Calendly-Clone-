@@ -1,12 +1,14 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
 import re
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from zoneinfo import ZoneInfo
 
-from app.db import init_db
+from app.db import init_db, session_factory
 from app.main import app
+from app.models import Booking
 from app.schedule import format_when
 from app.seed import GUEST_EMAIL, GUEST_PASSWORD, HOST_EMAIL, HOST_PASSWORD
 
@@ -118,8 +120,9 @@ def test_guest_can_cancel_their_own_meeting(tmp_path, monkeypatch) -> None:
         day, start = _book(client)
         listing = client.get("/client/bookings")
         assert "Sam Patel" in listing.text
-        assert 'href="/book/alex">Book a meeting</a>' in listing.text
-        assert 'href="/client/bookings">Your bookings</a>' not in listing.text
+        assert 'href="/client/contacts">Contacts</a>' in listing.text
+        assert 'href="/client/bookings">Your bookings</a>' in listing.text
+        assert "Book a meeting" not in listing.text
         assert "Add to Google Calendar" in listing.text
         assert "Reschedule" in listing.text
         booking_id = re.search(r"/client/bookings/(\d+)/cancel", listing.text)
@@ -366,6 +369,71 @@ def test_login_cookie_ends_with_the_browser_session(tmp_path, monkeypatch) -> No
             session_cookie = next(cookie for cookie in cookies if cookie.startswith(f"{name}=") and "Max-Age=0" not in cookie)
             assert "Max-Age" not in session_cookie
             assert "Expires" not in session_cookie
+
+
+def test_client_home_uses_contacts_instead_of_a_default_host(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        _login_guest(client)
+        home = client.get("/")
+        assert home.status_code == 200
+        assert 'href="/client/contacts">Contacts</a>' in home.text
+        assert "Book a meeting" not in home.text
+        assert "/book/alex" not in home.text
+
+
+def test_contacts_keep_hosts_from_held_meetings_and_saved_details(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        _login_guest(client)
+        day, start = _book(client)
+        start_at = datetime.fromisoformat(start).astimezone(timezone.utc)
+        with session_factory()() as session:
+            booking = session.scalar(select(Booking).where(Booking.start_utc == start_at))
+            assert booking is not None
+            booking.start_utc = datetime(2026, 1, 8, 15, 0, tzinfo=timezone.utc)
+            booking.end_utc = datetime(2026, 1, 8, 15, 30, tzinfo=timezone.utc)
+            session.commit()
+
+        listing = client.get("/client/bookings")
+        assert "Past meetings" in listing.text
+        assert "Upcoming" in listing.text
+        assert "Cancelled" in listing.text
+        assert "30-minute meeting with Alex Rivera" in listing.text
+        assert "You have no upcoming bookings." in listing.text
+
+        contacts = client.get("/client/contacts")
+        assert contacts.status_code == 200
+        assert "Alex Rivera" in contacts.text
+        assert HOST_EMAIL in contacts.text
+        assert "America/New_York" in contacts.text
+        assert "Booking link" not in contacts.text
+        assert "From a meeting you already held." in contacts.text
+        assert "Phone number" in contacts.text
+        assert "Job" in contacts.text
+        assert "Company" in contacts.text
+        assert "LinkedIn" in contacts.text
+
+        saved = client.post(
+            "/client/contacts",
+            data={
+                "name": "Priya Shah",
+                "email": "priya@example.com",
+                "phone": "+91 98765 43210",
+                "job": "Designer",
+                "company": "North Studio",
+                "linkedin": "https://www.linkedin.com/in/priya-shah",
+                "timezone": "Asia/Kolkata",
+            },
+            follow_redirects=False,
+        )
+        assert saved.status_code == 303
+        page = client.get("/client/contacts")
+        assert "Priya Shah" in page.text
+        assert "priya@example.com" in page.text
+        assert "+91 98765 43210" in page.text
+        assert "Designer" in page.text
+        assert "North Studio" in page.text
+        assert "https://www.linkedin.com/in/priya-shah" in page.text
+        assert "Asia/Kolkata" in page.text
 
 
 def test_a_restart_ends_the_signed_in_session(tmp_path, monkeypatch) -> None:

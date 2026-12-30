@@ -24,11 +24,8 @@
         <a class="rounded-lg border border-stone-300 px-3 py-1.5 font-medium text-stone-800" href="/host/login">Host login</a>
         {% endif %}
         {% if nav_guest %}
-        {% if nav_on_booking_page %}
+        <a class="text-stone-700 underline" href="/client/contacts">Contacts</a>
         <a class="text-stone-700 underline" href="/client/bookings">Your bookings</a>
-        {% else %}
-        <a class="text-stone-700 underline" href="{{ nav_book_url }}">Book a meeting</a>
-        {% endif %}
         <form method="post" action="/client/logout">
           <button type="submit" class="text-stone-600 underline">Sign out</button>
         </form>

@@ -46,8 +46,11 @@ from app.schedule import (
     DEFAULT_LOCATION,
     DURATION_CHOICES,
     LOCATION_CHOICES,
+    add_contact,
     guest_bookings,
     guest_cancelled_bookings,
+    guest_contacts,
+    guest_past_bookings,
     host_calendar_url,
     host_page,
     open_choices,
@@ -68,7 +71,6 @@ def _nav_context(request: Request) -> dict:
         return {
             "nav_guest": _guest(request, session),
             "nav_host": _host(request, session),
-            "nav_book_url": f"/book/{seeded_slug(session)}",
             "nav_on_booking_page": len(parts) >= 3 and parts[1] == "book" and bool(parts[2]),
             "nav_on_host_page": len(parts) == 3 and parts[1] == "host" and parts[2] not in {"", "login", "register"},
         }
@@ -123,11 +125,7 @@ async def redirect_renamed_seed_host(request: Request, call_next):
 
 @app.get("/")
 def home(request: Request):
-    return TEMPLATES.TemplateResponse(
-        request,
-        "home.html",
-        {"book_url": f"/book/{_current_seed_slug()}"},
-    )
+    return TEMPLATES.TemplateResponse(request, "home.html")
 
 
 @app.get("/book/{slug}")
@@ -945,10 +943,64 @@ def guest_booking_list(request: Request, session: Session = Depends(get_db)):
         {
             "guest": guest,
             "bookings": guest_bookings(session, guest),
+            "past": guest_past_bookings(session, guest),
             "cancelled": guest_cancelled_bookings(session, guest),
             "error": None,
         },
     )
+
+
+@app.get("/client/contacts")
+def guest_contacts_page(request: Request, session: Session = Depends(get_db)):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login?next=/client/contacts", status_code=303)
+    return _contacts_response(request, session, guest)
+
+
+@app.post("/client/contacts")
+def save_guest_contact(
+    request: Request,
+    name: str = Form(),
+    email: str = Form(),
+    phone: str = Form(),
+    job: str = Form(),
+    company: str = Form(),
+    linkedin: str = Form(default=""),
+    timezone_name: str = Form(alias="timezone"),
+    session: Session = Depends(get_db),
+):
+    guest = _guest(request, session)
+    if guest is None:
+        return RedirectResponse("/client/login?next=/client/contacts", status_code=303)
+    try:
+        add_contact(
+            session,
+            guest,
+            name=name,
+            email=email,
+            phone=phone,
+            job=job,
+            company=company,
+            linkedin=linkedin,
+            timezone_name=timezone_name,
+        )
+    except FormError as exc:
+        return _contacts_response(
+            request,
+            session,
+            guest,
+            error=exc.message,
+            name=name,
+            email=email,
+            phone=phone,
+            job=job,
+            company=company,
+            linkedin=linkedin,
+            timezone_name=timezone_name,
+            status_code=400,
+        )
+    return RedirectResponse("/client/contacts?saved=1", status_code=303)
 
 
 @app.get("/client/bookings/{booking_id}/cancel")
@@ -1811,6 +1863,54 @@ def _host_response(
             "saved": saved,
             "error": error,
             "block_error": block_error,
+        },
+        status_code=status_code,
+    )
+
+
+def _contacts_response(
+    request: Request,
+    session: Session,
+    guest: Guest,
+    error: str | None = None,
+    name: str = "",
+    email: str = "",
+    phone: str = "",
+    job: str = "",
+    company: str = "",
+    linkedin: str = "",
+    timezone_name: str = "Asia/Kolkata",
+    status_code: int = 200,
+):
+    contacts = [
+        {
+            "name": contact.name,
+            "email": contact.email,
+            "phone": contact.phone,
+            "job": contact.job,
+            "company": contact.company,
+            "linkedin": contact.linkedin,
+            "timezone": contact.timezone,
+            "from_meeting": contact.from_meeting,
+        }
+        for contact in guest_contacts(session, guest)
+    ]
+    return TEMPLATES.TemplateResponse(
+        request,
+        "contacts.html",
+        {
+            "guest": guest,
+            "contacts": contacts,
+            "error": error,
+            "saved": request.query_params.get("saved") == "1",
+            "name": name,
+            "email": email,
+            "phone": phone,
+            "job": job,
+            "company": company,
+            "linkedin": linkedin,
+            "timezone": timezone_name,
+            "zones": _zone_options(timezone_name),
         },
         status_code=status_code,
     )

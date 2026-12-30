@@ -143,6 +143,18 @@ def _upgrade_existing_database(engine: Engine) -> None:
                 "ALTER TABLE event_types ADD COLUMN removed BOOLEAN NOT NULL DEFAULT 0"
             )
 
+        contact_columns = _columns(connection, "contacts")
+        if contact_columns:
+            for column, definition in (
+                ("phone", "VARCHAR(40) NOT NULL DEFAULT ''"),
+                ("job", "VARCHAR(120) NOT NULL DEFAULT ''"),
+                ("company", "VARCHAR(120) NOT NULL DEFAULT ''"),
+                ("linkedin", "VARCHAR(300) NOT NULL DEFAULT ''"),
+                ("timezone", "VARCHAR(64) NOT NULL DEFAULT ''"),
+            ):
+                if column not in contact_columns:
+                    connection.exec_driver_sql(f"ALTER TABLE contacts ADD COLUMN {column} {definition}")
+
 
 def _slugify(value: str) -> str:
     cleaned = "".join(char.lower() if char.isalnum() else "-" for char in value)

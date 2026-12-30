@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Contacts{% endblock %}
+{% block body %}
+<article class="mx-auto max-w-lg rounded-2xl bg-white px-6 py-8 shadow-sm ring-1 ring-stone-200">
+  <div class="flex items-start justify-between gap-4">
+    <div>
+      <p class="text-sm text-stone-500">{{ guest.name }}</p>
+      <h1 class="mt-1 text-2xl font-semibold tracking-tight">Contacts</h1>
+    </div>
+    <form method="post" action="/client/logout">
+      <button type="submit" class="text-sm text-stone-600 underline">Sign out</button>
+    </form>
+  </div>
+  <p class="mt-2 text-sm text-stone-500">Save a host's details, or use a host from a meeting you already held.</p>
+
+  {% if error %}
+  <p class="mt-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">{{ error }}</p>
+  {% elif saved %}
+  <p class="mt-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-800" role="status">Saved.</p>
+  {% endif %}
+
+  <form method="post" action="/client/contacts" class="mt-6 space-y-4">
+    <label class="block text-sm font-medium">
+      Name
+      <input name="name" value="{{ name }}" required maxlength="120" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+    </label>
+    <label class="block text-sm font-medium">
+      Email
+      <input name="email" type="email" value="{{ email }}" required maxlength="200" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+    </label>
+    <label class="block text-sm font-medium">
+      Phone number
+      <input name="phone" value="{{ phone }}" required maxlength="40" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+    </label>
+    <label class="block text-sm font-medium">
+      Job
+      <input name="job" value="{{ job }}" required maxlength="120" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+    </label>
+    <label class="block text-sm font-medium">
+      Company
+      <input name="company" value="{{ company }}" required maxlength="120" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+    </label>
+    <label class="block text-sm font-medium">
+      LinkedIn
+      <input name="linkedin" value="{{ linkedin }}" maxlength="300" placeholder="https://www.linkedin.com/in/…" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+    </label>
+    <label class="block text-sm font-medium">
+      Time zone
+      <select name="timezone" class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2">
+        {% for zone in zones %}
+        <option value="{{ zone }}" {% if zone == timezone %}selected{% endif %}>{{ zone }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit" class="w-full rounded-lg bg-stone-900 px-4 py-3 text-sm font-medium text-white">Save contact</button>
+  </form>
+
+  <h2 class="mt-8 text-lg font-semibold">Saved hosts</h2>
+  {% if contacts %}
+  <ul class="mt-3 divide-y divide-stone-200">
+    {% for contact in contacts %}
+    <li class="py-3 text-sm">
+      <p class="font-medium">{{ contact.name }}</p>
+      <p class="mt-1 text-stone-600">{{ contact.email }}</p>
+      {% if contact.phone %}
+      <p class="mt-1 text-stone-600">{{ contact.phone }}</p>
+      {% endif %}
+      {% if contact.job or contact.company %}
+      <p class="mt-1 text-stone-600">{% if contact.job %}{{ contact.job }}{% endif %}{% if contact.job and contact.company %} · {% endif %}{% if contact.company %}{{ contact.company }}{% endif %}</p>
+      {% endif %}
+      {% if contact.linkedin %}
+      <p class="mt-1"><a class="underline" href="{{ contact.linkedin }}" target="_blank" rel="noopener noreferrer">{{ contact.linkedin }}</a></p>
+      {% endif %}
+      {% if contact.timezone %}
+      <p class="mt-1 text-stone-500">{{ contact.timezone }}</p>
+      {% endif %}
+      {% if contact.from_meeting %}
+      <p class="mt-1 text-stone-500">From a meeting you already held.</p>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="mt-3 rounded-lg bg-stone-50 px-4 py-6 text-sm text-stone-600">No saved hosts yet.</p>
+  {% endif %}
+</article>
+{% endblock %}
